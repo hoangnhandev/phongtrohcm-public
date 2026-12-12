@@ -1,0 +1,327 @@
+---
+import CollectionPage from '@/components/CollectionPage.astro';
+import { createDb } from '@/db';
+import {
+  getAllAreasWithCounts,
+  getAreaBySlug,
+  getAreaSchools,
+  getAreaWardsWithCounts,
+  getCollectionListings,
+  getPageIndexRow,
+  getSchoolBySlug,
+  getWardBySlug,
+  type MapSchoolMarker,
+} from '@/db/collections';
+import { parseCollectionUrlQuery } from '@/lib/collection-query';
+import { articleHref } from '@/lib/cam-nang';
+import { getCamNangBacklinksByRef } from '@/server/cam-nang';
+import {
+  getAreaSeoIntro,
+  getSchoolSeoIntro,
+  getWardSeoIntro,
+  resolveAreaUrlSlug,
+  resolveCollectionRobots,
+} from '@/lib/collections';
+import { buildAreaMeta, buildSchoolMeta } from '@/lib/seo';
+import { getDistrictPriceInsights } from '@/db/price-insights';
+import {
+  buildDistrictAnswerCopy,
+  buildDistrictFaqs,
+  buildSchoolAnswerCopy,
+  buildSchoolFaqs,
+  type FaqItem,
+} from '@/lib/ai-seo-copy';
+import type { DistrictPriceInsights } from '@/lib/price-insights';
+
+const rawSlug = Astro.params.slug ?? '';
+const db = createDb(Astro.locals.runtime.env.DB);
+
+let pageProps: {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  robots: string;
+  indexable: boolean;
+  h1: string;
+  breadcrumbLabel: string;
+  searchLabel: string;
+  cleanPath: string;
+  items: Awaited<ReturnType<typeof getCollectionListings>>['items'];
+  totalCount: number;
+  verifiedCount: number;
+  stats: Awaited<ReturnType<typeof getCollectionListings>>['stats'];
+  wards: Awaited<ReturnType<typeof getAreaWardsWithCounts>>;
+  wardsHeading?: string;
+  nearbyAreas: Awaited<ReturnType<typeof getAllAreasWithCounts>>;
+  seoIntro: string;
+  priceInsights?: DistrictPriceInsights | null;
+  answerCopy?: string | null;
+  faqs?: FaqItem[];
+  filters: ReturnType<typeof parseCollectionUrlQuery>['filters'];
+  camNang?: { href: string; title: string } | null;
+  isSchoolPage?: boolean;
+  schools?: MapSchoolMarker[];
+  ogImage?: string | null;
+  apiContext?: {
+    area?: string;
+    ward?: string;
+    school?: string;
+    type?: string;
+    lockedPriceMin?: number;
+    lockedPriceMax?: number;
+  };
+} | null = null;
+
+// 1. Ward route: /phong-tro/phuong-{ward}
+if (rawSlug.startsWith('phuong-')) {
+  const wardSlug = rawSlug.slice('phuong-'.length);
+  const ward = await getWardBySlug(db, wardSlug);
+  if (!ward) {
+    Astro.response.status = 404;
+    return Astro.rewrite('/404');
+  }
+
+  const cleanPath = `/phong-tro/phuong-${ward.slug}`;
+  const parsed = parseCollectionUrlQuery(Astro.url.searchParams);
+  const [{ items, totalCount, verifiedCount, stats }, siblingWards, allAreas, indexRow, areaSchools] =
+    await Promise.all([
+      getCollectionListings(db, {
+        wardId: ward.id,
+        areaId: ward.area_id,
+        priceMin: parsed.priceMin,
+        priceMax: parsed.priceMax,
+        areaM2Min: parsed.areaM2Min,
+        areaM2Max: parsed.areaM2Max,
+        furniture: parsed.furniture,
+        verified: parsed.verified,
+        sort: parsed.sort,
+      }),
+      getAreaWardsWithCounts(db, ward.area_id),
+      getAllAreasWithCounts(db),
+      getPageIndexRow(db, cleanPath),
+      getAreaSchools(db, ward.area_id),
+    ]);
+
+  const seo = resolveCollectionRobots({
+    cleanPath,
+    hasQueryParams: Astro.url.search.length > 0,
+    pageIndexRow: indexRow,
+    itemCount: totalCount,
+  });
+  if (totalCount === 0) {
+    Astro.response.headers.set('X-Robots-Tag', 'noindex, follow');
+  }
+
+  pageProps = {
+    title: `Phòng trọ ${ward.name}, ${ward.area_name} · Giá rõ, ảnh thật | phongtrohcm.com`,
+    description: `Danh sách phòng trọ tại ${ward.name}, ${ward.area_name}. Ghi rõ điện, nước, xe, wifi, rác; xem phòng rồi mới cọc.`,
+    canonicalUrl: seo.canonicalUrl,
+    robots: seo.robots,
+    indexable: seo.indexable,
+    h1: `Phòng trọ ${ward.name}`,
+    breadcrumbLabel: `Phòng trọ ${ward.name}`,
+    searchLabel: ward.name,
+    cleanPath,
+    items,
+    totalCount,
+    verifiedCount,
+    stats,
+    wards: siblingWards,
+    wardsHeading: `Các phường khác tại ${ward.area_name}`,
+    nearbyAreas: allAreas,
+    seoIntro: getWardSeoIntro(ward.name, ward.area_name),
+    filters: parsed.filters,
+    schools: areaSchools,
+    apiContext: { area: ward.area_slug, ward: ward.slug },
+  };
+}
+// 2. Near-school route: /phong-tro/gan-{school}
+else if (rawSlug.startsWith('gan-')) {
+  const schoolSlug = rawSlug.slice('gan-'.length);
+  const school = await getSchoolBySlug(db, schoolSlug);
+  if (!school) {
+    Astro.response.status = 404;
+    return Astro.rewrite('/404');
+  }
+
+  const cleanPath = `/phong-tro/gan-${school.slug}`;
+  const parsed = parseCollectionUrlQuery(Astro.url.searchParams, { defaultSort: 'gan-truong' });
+  const [{ items, totalCount, verifiedCount, stats }, areaWards, allAreas, indexRow] =
+    await Promise.all([
+      getCollectionListings(db, {
+        school: {
+          lat: school.lat,
+          lng: school.lng,
+          short_name: school.short_name,
+          name: school.name,
+        },
+        priceMin: parsed.priceMin,
+        priceMax: parsed.priceMax,
+        areaM2Min: parsed.areaM2Min,
+        areaM2Max: parsed.areaM2Max,
+        furniture: parsed.furniture,
+        verified: parsed.verified,
+        sort: parsed.sort,
+      }),
+      getAreaWardsWithCounts(db, school.area_id),
+      getAllAreasWithCounts(db),
+      getPageIndexRow(db, cleanPath),
+    ]);
+
+  const seo = resolveCollectionRobots({
+    cleanPath,
+    hasQueryParams: Astro.url.search.length > 0,
+    pageIndexRow: indexRow,
+    itemCount: totalCount,
+  });
+  if (totalCount === 0) {
+    Astro.response.headers.set('X-Robots-Tag', 'noindex, follow');
+  }
+
+  const schoolMinPrice =
+    items.length > 0 ? Math.min(...items.map((item) => item.price_month)) : null;
+  const schoolMeta = buildSchoolMeta({
+    schoolName: school.short_name || school.name,
+    count: totalCount,
+    minPriceVnd: schoolMinPrice,
+  });
+
+  pageProps = {
+    title: schoolMeta.title,
+    description: schoolMeta.description,
+    canonicalUrl: seo.canonicalUrl,
+    robots: seo.robots,
+    indexable: seo.indexable,
+    h1: `Phòng trọ gần ${school.short_name}`,
+    breadcrumbLabel: `Gần ${school.short_name}`,
+    searchLabel: `Gần ${school.short_name}`,
+    cleanPath,
+    items,
+    totalCount,
+    verifiedCount,
+    stats,
+    wards: areaWards,
+    wardsHeading: `Phòng trọ ${school.area_name} theo phường`,
+    nearbyAreas: allAreas,
+    seoIntro: getSchoolSeoIntro(school.name, school.area_name),
+    answerCopy: buildSchoolAnswerCopy({ schoolName: school.name, items }),
+    faqs: buildSchoolFaqs({ schoolName: school.name, items }),
+    filters: parsed.filters,
+    isSchoolPage: true,
+    schools: [{ slug: school.slug, short_name: school.short_name, lat: school.lat, lng: school.lng }],
+    ogImage: `/og/gan-${school.slug}.png`,
+    apiContext: { school: school.slug },
+  };
+}
+// 3. Area route: /phong-tro/{area}
+else {
+  const resolved = resolveAreaUrlSlug(rawSlug);
+  const area = await getAreaBySlug(db, resolved.dbSlug);
+  if (!area) {
+    Astro.response.status = 404;
+    return Astro.rewrite('/404');
+  }
+
+  if (resolved.needsRedirect) {
+    const target = `/phong-tro/${resolved.canonicalUrlSlug}${Astro.url.search}`;
+    return Astro.redirect(target, 301);
+  }
+
+  const cleanPath = `/phong-tro/${resolved.canonicalUrlSlug}`;
+  const areaWards = await getAreaWardsWithCounts(db, area.id);
+  const wardBySlug = new Map(areaWards.map((w) => [w.slug, w]));
+
+  const parsed = parseCollectionUrlQuery(Astro.url.searchParams, {
+    wardLookup: (slug) => wardBySlug.get(slug),
+  });
+  const selectedWard = parsed.wardSlug ? wardBySlug.get(parsed.wardSlug) : undefined;
+
+  const [{ items, totalCount, verifiedCount, stats }, allAreas, indexRow, areaSchools] = await Promise.all([
+    getCollectionListings(db, {
+      areaId: area.id,
+      wardId: selectedWard?.id,
+      priceMin: parsed.priceMin,
+      priceMax: parsed.priceMax,
+      areaM2Min: parsed.areaM2Min,
+      areaM2Max: parsed.areaM2Max,
+      furniture: parsed.furniture,
+      verified: parsed.verified,
+      sort: parsed.sort,
+    }),
+    getAllAreasWithCounts(db),
+    getPageIndexRow(db, cleanPath),
+    getAreaSchools(db, area.id),
+  ]);
+
+  const seo = resolveCollectionRobots({
+    cleanPath,
+    hasQueryParams: Astro.url.search.length > 0,
+    pageIndexRow: indexRow,
+    itemCount: totalCount,
+  });
+  if (totalCount === 0) {
+    Astro.response.headers.set('X-Robots-Tag', 'noindex, follow');
+  }
+
+  const areaMinPrice =
+    items.length > 0 ? Math.min(...items.map((item) => item.price_month)) : null;
+  const areaMeta = buildAreaMeta({
+    areaName: area.name,
+    count: totalCount,
+    minPriceVnd: areaMinPrice,
+  });
+
+  const priceInsights = await getDistrictPriceInsights(db, {
+    id: area.id,
+    slug: area.slug,
+    name: area.name,
+  });
+
+  pageProps = {
+    title: areaMeta.title,
+    description: areaMeta.description,
+    canonicalUrl: seo.canonicalUrl,
+    robots: seo.robots,
+    indexable: seo.indexable,
+    h1: `Phòng trọ ${area.name}`,
+    breadcrumbLabel: `Phòng trọ ${area.name}`,
+    searchLabel: area.name,
+    cleanPath,
+    items,
+    totalCount,
+    verifiedCount,
+    stats,
+    wards: areaWards,
+    wardsHeading: `Phòng trọ ${area.name} theo phường`,
+    nearbyAreas: allAreas.filter((a) => a.slug !== area.slug),
+    seoIntro: getAreaSeoIntro(area.slug, area.name),
+    priceInsights,
+    answerCopy: buildDistrictAnswerCopy(priceInsights),
+    faqs: buildDistrictFaqs(priceInsights),
+    filters: parsed.filters,
+    schools: areaSchools,
+    ogImage: `/og/${resolved.canonicalUrlSlug}.png`,
+    apiContext: { area: area.slug },
+  };
+}
+// Cẩm nang backlink (issue #57): show "Đọc cẩm nang" on area/school pages
+// when a published article exists for that area/school.
+if (pageProps) {
+  const areaSlug = pageProps.apiContext?.area;
+  const schoolSlug = pageProps.apiContext?.school;
+  const hasWard = Boolean(pageProps.apiContext?.ward);
+  if ((areaSlug && !hasWard) || schoolSlug) {
+    const backlinks = await getCamNangBacklinksByRef(db);
+    const hit = schoolSlug
+      ? backlinks.schools.get(schoolSlug)
+      : areaSlug
+        ? backlinks.areas.get(areaSlug)
+        : undefined;
+    if (hit) {
+      pageProps.camNang = { href: articleHref(hit.slug), title: hit.title };
+    }
+  }
+}
+---
+
+{pageProps && <CollectionPage {...pageProps} />}

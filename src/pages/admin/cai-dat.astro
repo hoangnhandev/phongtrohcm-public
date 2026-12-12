@@ -1,0 +1,204 @@
+---
+import AdminShell from '@/components/AdminShell.astro';
+import { createDb } from '@/db';
+import { getAdminOpsSidebarCounts, getAdminSettings } from '@/server/admin-ops';
+import { getSessionUser } from '@/server/auth';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const [sidebar, currentSettings] = await Promise.all([
+  getAdminOpsSidebarCounts(db),
+  getAdminSettings(db),
+]);
+---
+
+<AdminShell
+  title="Cài đặt hệ thống — Quản trị phongtrohcm.com"
+  pageHeading="Cài đặt"
+  activeNav="cai-dat"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={sidebar}
+>
+  <div class="ops-grid">
+    <form id="settings-form" class="ops-form-stack">
+      <section class="ops-card">
+        <h2 class="ops-card-title">Ngưỡng SEO index (quy tắc trang mỏng)</h2>
+        <div class="ops-form-row">
+          <label class="ops-field">
+            <span class="ops-label">Số tin thật tối thiểu để index</span>
+            <input
+              type="number"
+              id="set-min-listings"
+              class="input"
+              min="1"
+              max="100"
+              value={currentSettings.indexRule.minListings}
+              required
+              spellcheck="false"
+            />
+          </label>
+          <label class="ops-field">
+            <span class="ops-label">Số ngày liên tiếp đạt ngưỡng</span>
+            <input
+              type="number"
+              id="set-enter-streak"
+              class="input"
+              min="1"
+              max="30"
+              value={currentSettings.indexRule.enterStreakDays}
+              required
+              spellcheck="false"
+            />
+          </label>
+          <label class="ops-field">
+            <span class="ops-label">Ngưỡng duy trì index tối thiểu</span>
+            <input
+              type="number"
+              id="set-exit-min"
+              class="input"
+              min="0"
+              max="100"
+              value={currentSettings.indexRule.exitMinListings}
+              required
+              spellcheck="false"
+            />
+          </label>
+          <label class="ops-field">
+            <span class="ops-label">Số ngày liên tiếp dưới ngưỡng để noindex</span>
+            <input
+              type="number"
+              id="set-exit-streak"
+              class="input"
+              min="1"
+              max="60"
+              value={currentSettings.indexRule.exitStreakDays}
+              required
+              spellcheck="false"
+            />
+          </label>
+        </div>
+      </section>
+
+      <section class="ops-card">
+        <h2 class="ops-card-title">Số ngày hết hạn &amp; nhắc xác nhận còn trống</h2>
+        <div class="ops-form-row">
+          <label class="ops-field">
+            <span class="ops-label">Nhắc xác nhận sau (ngày)</span>
+            <input
+              type="number"
+              id="set-warn-days"
+              class="input"
+              min="1"
+              max="365"
+              value={currentSettings.expiryDays.confirmWarnDays}
+              required
+              spellcheck="false"
+            />
+          </label>
+          <label class="ops-field">
+            <span class="ops-label">Tự ẩn nếu chưa xác nhận (ngày)</span>
+            <input
+              type="number"
+              id="set-hide-days"
+              class="input"
+              min="1"
+              max="365"
+              value={currentSettings.expiryDays.hideAfterDays}
+              required
+              spellcheck="false"
+            />
+          </label>
+          <label class="ops-field">
+            <span class="ops-label">Lưu trữ tin đã hết hạn / đã thuê (ngày)</span>
+            <input
+              type="number"
+              id="set-archive-days"
+              class="input"
+              min="1"
+              max="365"
+              value={currentSettings.expiryDays.archiveAfterDays}
+              required
+              spellcheck="false"
+            />
+          </label>
+        </div>
+      </section>
+
+      <section class="ops-card">
+        <h2 class="ops-card-title">Cụm từ cấm trong tin đăng (mỗi dòng 1 cụm)</h2>
+        <label class="ops-field">
+          <span class="ops-label">Danh sách cụm từ bị gắn cờ / chặn</span>
+          <textarea
+            id="set-banned-phrases"
+            class="input ops-textarea"
+            rows={7}
+            spellcheck="false"
+          >{currentSettings.bannedPhrases.join('\n')}</textarea>
+        </label>
+      </section>
+
+      <div class="ops-form-footer">
+        <button type="submit" class="btn btn-primary" id="settings-save-btn">
+          Lưu cài đặt
+        </button>
+        <span class="ops-hint" id="settings-status-msg" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+  </div>
+</AdminShell>
+
+<script>
+  const form = document.getElementById('settings-form') as HTMLFormElement | null;
+  const statusEl = document.getElementById('settings-status-msg');
+  const saveBtn = document.getElementById('settings-save-btn') as HTMLButtonElement | null;
+
+  if (form) {
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (saveBtn) saveBtn.disabled = true;
+      if (statusEl) statusEl.textContent = 'Đang lưu cài đặt...';
+
+      const payload = {
+        indexRule: {
+          minListings: Number((document.getElementById('set-min-listings') as HTMLInputElement).value),
+          enterStreakDays: Number((document.getElementById('set-enter-streak') as HTMLInputElement).value),
+          exitMinListings: Number((document.getElementById('set-exit-min') as HTMLInputElement).value),
+          exitStreakDays: Number((document.getElementById('set-exit-streak') as HTMLInputElement).value),
+        },
+        expiryDays: {
+          confirmWarnDays: Number((document.getElementById('set-warn-days') as HTMLInputElement).value),
+          hideAfterDays: Number((document.getElementById('set-hide-days') as HTMLInputElement).value),
+          archiveAfterDays: Number((document.getElementById('set-archive-days') as HTMLInputElement).value),
+        },
+        bannedPhrases: (document.getElementById('set-banned-phrases') as HTMLTextAreaElement).value,
+      };
+
+      try {
+        const res = await fetch('/api/v1/admin/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const json = (await res.json()) as { ok?: boolean; error?: { message_vi?: string } };
+        if (!res.ok || !json.ok) {
+          if (statusEl) statusEl.textContent = json.error?.message_vi || 'Không thể lưu cài đặt.';
+          return;
+        }
+        if (statusEl) statusEl.textContent = 'Đã lưu cài đặt thành công.';
+      } catch {
+        if (statusEl) statusEl.textContent = 'Lỗi kết nối khi lưu cài đặt.';
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    });
+  }
+</script>

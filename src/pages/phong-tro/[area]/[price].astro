@@ -1,0 +1,96 @@
+---
+import CollectionPage from '@/components/CollectionPage.astro';
+import { createDb } from '@/db';
+import {
+  getAllAreasWithCounts,
+  getAreaBySlug,
+  getAreaWardsWithCounts,
+  getCollectionListings,
+  getPageIndexRow,
+} from '@/db/collections';
+import { parseCollectionUrlQuery } from '@/lib/collection-query';
+import {
+  getAreaSeoIntro,
+  resolveAreaUrlSlug,
+  resolveCollectionRobots,
+  resolvePriceBand,
+} from '@/lib/collections';
+
+const rawArea = Astro.params.area ?? '';
+const rawPrice = Astro.params.price ?? '';
+
+const priceBand = resolvePriceBand(rawPrice);
+if (!priceBand) {
+  Astro.response.status = 404;
+  return Astro.rewrite('/404');
+}
+
+const db = createDb(Astro.locals.runtime.env.DB);
+const resolvedArea = resolveAreaUrlSlug(rawArea);
+const area = await getAreaBySlug(db, resolvedArea.dbSlug);
+if (!area) {
+  Astro.response.status = 404;
+  return Astro.rewrite('/404');
+}
+
+if (resolvedArea.needsRedirect) {
+  return Astro.redirect(
+    `/phong-tro/${resolvedArea.canonicalUrlSlug}/${priceBand.slug}${Astro.url.search}`,
+    301
+  );
+}
+
+const cleanPath = `/phong-tro/${resolvedArea.canonicalUrlSlug}/${priceBand.slug}`;
+const areaWards = await getAreaWardsWithCounts(db, area.id);
+const wardBySlug = new Map(areaWards.map((w) => [w.slug, w]));
+
+const parsed = parseCollectionUrlQuery(Astro.url.searchParams, {
+  lockedPriceBand: priceBand,
+  wardLookup: (slug) => wardBySlug.get(slug),
+});
+const selectedWard = parsed.wardSlug ? wardBySlug.get(parsed.wardSlug) : undefined;
+
+const [{ items, totalCount, verifiedCount, stats }, allAreas, indexRow] = await Promise.all([
+  getCollectionListings(db, {
+    areaId: area.id,
+    wardId: selectedWard?.id,
+    priceMin: priceBand.price_min,
+    priceMax: priceBand.price_max,
+    areaM2Min: parsed.areaM2Min,
+    areaM2Max: parsed.areaM2Max,
+    furniture: parsed.furniture,
+    verified: parsed.verified,
+    sort: parsed.sort,
+  }),
+  getAllAreasWithCounts(db),
+  getPageIndexRow(db, cleanPath),
+]);
+
+const seo = resolveCollectionRobots({
+  cleanPath,
+  hasQueryParams: Astro.url.search.length > 0,
+  pageIndexRow: indexRow,
+});
+---
+
+<CollectionPage
+  title={`Phòng trọ ${area.name} ${priceBand.label} · Ảnh thật, giá rõ | phongtrohcm.com`}
+  description={`Phòng trọ ${area.name} giá ${priceBand.label}/tháng tại TP.HCM. Đầy đủ chi phí điện, nước, xe, wifi, rác; xem phòng rồi mới cọc.`}
+  canonicalUrl={seo.canonicalUrl}
+  robots={seo.robots}
+  indexable={seo.indexable}
+  h1={`Phòng trọ ${area.name} ${priceBand.label}`}
+  breadcrumbLabel={`Phòng trọ ${area.name} · ${priceBand.chipLabel}`}
+  searchLabel={area.name}
+  cleanPath={cleanPath}
+  items={items}
+  totalCount={totalCount}
+  verifiedCount={verifiedCount}
+  stats={stats}
+  wards={areaWards}
+  wardsHeading={`Phòng trọ ${area.name} theo phường`}
+  nearbyAreas={allAreas.filter((a) => a.slug !== area.slug)}
+  seoIntro={getAreaSeoIntro(area.slug, area.name)}
+  filters={parsed.filters}
+  apiContext={{ area: area.slug, lockedPriceMin: priceBand.price_min, lockedPriceMax: priceBand.price_max }}
+/>

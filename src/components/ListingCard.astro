@@ -1,0 +1,195 @@
+---
+import Icon from '@/components/Icon.astro';
+import { listingHref, type PublicListingSummary } from '@/db/public-listings';
+import {
+  abbreviateWardName,
+  formatCardCosts,
+  formatDistanceKm,
+  formatPriceCard,
+} from '@/lib/home-helpers';
+import { buildMediaImgProps } from '@/lib/media';
+
+interface Props {
+  listing: PublicListingSummary;
+  priority?: boolean;
+  sizes?: string;
+}
+
+const { listing, priority = false, sizes } = Astro.props;
+const isStandIn = Boolean(listing.is_demo);
+const photoAlt = listing.cover_alt
+  ? `${listing.cover_alt}: ${listing.title}`
+  : `Ảnh thật phòng: ${listing.title}`;
+const costs = listing.costs ? formatCardCosts(listing.costs) : null;
+const width = listing.cover_width ?? 800;
+const height = listing.cover_height ?? 600;
+const coverImg = listing.cover_key
+  ? buildMediaImgProps({
+      r2KeyBase: listing.cover_key,
+      width,
+      height,
+      priority,
+      sizes,
+    })
+  : null;
+---
+
+<article class="lcard">
+  <div class="ph">
+    <a
+      href={listingHref(listing.slug, listing.public_id)}
+      class="lcard-cover-link"
+      tabindex="-1"
+      aria-hidden="true"
+    >
+      {
+        coverImg ? (
+          <img
+            src={coverImg.src}
+            srcset={coverImg.srcset}
+            sizes={coverImg.sizes}
+            alt={photoAlt}
+            width={coverImg.width}
+            height={coverImg.height}
+            loading={coverImg.loading}
+            decoding={coverImg.decoding}
+            fetchpriority={coverImg.fetchpriority}
+          />
+        ) : (
+          <div class="lcard-placeholder" />
+        )
+      }
+    </a>
+
+    <div class="tl">
+      {
+        listing.is_managed ? (
+          <span class="badge badge-managed">
+            <img
+              src="/brand/logo-icon.svg"
+              alt=""
+              class="badge-logo"
+              width="14"
+              height="14"
+            />
+            <span class="badge-label">Do phongtrohcm.com quản lý</span>
+          </span>
+        ) : null
+      }
+    </div>
+
+    <button
+      type="button"
+      class="fav"
+      aria-label={`Lưu phòng: ${listing.title}`}
+      aria-pressed="false"
+      data-fav-btn
+      data-listing-id={listing.id}
+      data-listing-price={listing.price_month}
+    >
+      <span style="color:var(--ink)">
+        <Icon name="heart" />
+      </span>
+    </button>
+
+    {
+      isStandIn && (
+        <span class="standin-tag">{listing.cover_alt ?? 'Ảnh minh hoạ'}</span>
+      )
+    }
+
+    {
+      (listing.photo_count > 0 || listing.has_video) && (
+        <span class="count">
+          {listing.has_video && (
+            <>
+              <Icon name="video" size="sm" />
+              <span>Video ·</span>
+            </>
+          )}
+          <Icon name="image" size="sm" />
+          <span class="num">{listing.photo_count}</span>
+        </span>
+      )
+    }
+  </div>
+
+  <a href={listingHref(listing.slug, listing.public_id)} class="bd lcard-body-link">
+    <div class="pr">
+      <b class="num">{formatPriceCard(listing.price_month)}</b>
+      <span>/tháng</span>
+    </div>
+    <h3>{listing.title}</h3>
+    <div class="meta">
+      <span>
+        <Icon name="map-pin" size="sm" />
+        {abbreviateWardName(listing.ward_name)}, {listing.area_name}
+      </span>
+      {
+        listing.nearest_school_name && listing.nearest_school_km !== null && (
+          <span>
+            <Icon name="graduation-cap" size="sm" />
+            {formatDistanceKm(listing.nearest_school_km)} tới {listing.nearest_school_name}
+          </span>
+        )
+      }
+    </div>
+    {
+      costs && (
+        <div class="costs">
+          <span>
+            Điện <b>{costs.elec}</b>
+          </span>
+          <span>
+            Nước <b>{costs.water}</b>
+          </span>
+          <span>
+            Xe <b>{costs.parking}</b>
+          </span>
+          <span>
+            Wifi <b>{costs.wifi}</b>
+          </span>
+          <span>
+            Rác <b>{costs.trash}</b>
+          </span>
+        </div>
+      )
+    }
+  </a>
+</article>
+
+<style>
+  .lcard-cover-link {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .lcard-placeholder {
+    width: 100%;
+    height: 100%;
+    background: var(--line);
+  }
+  .lcard-body-link {
+    display: block;
+    text-decoration: none;
+    color: inherit;
+  }
+  .standin-tag {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    background: rgba(18, 35, 42, 0.72);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 3px 8px;
+    border-radius: var(--r-sm);
+    line-height: 16px;
+  }
+  .lcard h3 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+</style>

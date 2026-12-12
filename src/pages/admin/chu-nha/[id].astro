@@ -1,0 +1,444 @@
+---
+import AdminShell from '@/components/AdminShell.astro';
+import { createDb } from '@/db';
+import { getAdminSidebarCounts } from '@/server/admin-sidebar';
+import { getSessionUser } from '@/server/auth';
+import { resolveUploadSigningSecret } from '@/server/photos';
+import {
+  AdminVerificationError,
+  getAdminLandlordDetail,
+} from '@/server/verifications-admin';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const landlordId = Astro.params.id ?? '';
+const signingSecret = resolveUploadSigningSecret(Astro.locals.runtime?.env?.AUTH_EMULATOR_SECRET);
+
+let detail;
+let sidebar;
+try {
+  [detail, sidebar] = await Promise.all([
+    getAdminLandlordDetail(db, landlordId, signingSecret),
+    getAdminSidebarCounts(db),
+  ]);
+} catch (err) {
+  if (err instanceof AdminVerificationError && err.status === 404) {
+    return new Response('Not Found', { status: 404 });
+  }
+  throw err;
+}
+
+const VERIF_LABELS: Record<string, string> = {
+  cccd: 'CCCD / CMND',
+  ownership: 'Giấy tờ sở hữu / ủy quyền',
+  deposit_account: 'Tài khoản nhận cọc',
+  site_visit: 'Khảo sát thực tế',
+};
+
+const MISSING_VERIF_LABELS: Record<string, string> = {
+  cccd: 'CCCD',
+  ownership: 'Giấy tờ sở hữu',
+  deposit_account: 'Tài khoản nhận cọc',
+  account_name_mismatch: 'Tên tài khoản chưa khớp CCCD',
+  account_not_active: 'Tài khoản chưa hoạt động',
+};
+
+const ACCOUNT_STATUS_LABELS: Record<string, string> = {
+  active: 'Hoạt động',
+  suspended: 'Tạm khóa',
+  banned: 'Đã khóa',
+};
+
+const LISTING_STATUS_LABELS: Record<string, string> = {
+  active: 'Đang hiển thị',
+  pending: 'Chờ duyệt',
+  draft: 'Bản nháp',
+  paused: 'Tạm ẩn',
+  rented: 'Đã cho thuê',
+  rejected: 'Từ chối',
+  admin_hidden: 'Admin đã ẩn',
+  archived: 'Đã lưu trữ',
+  expired: 'Hết hạn',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: 'Chờ duyệt',
+  approved: 'Đã duyệt',
+  rejected: 'Từ chối',
+};
+
+function _formatMissingVi(codes: string[]): string {
+  return codes.map((c) => MISSING_VERIF_LABELS[c] ?? c).join(', ');
+}
+
+function formatDate(ts: number | null): string {
+  if (!ts) return '—';
+  return new Date(ts * 1000).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+}
+---
+
+<AdminShell
+  title={`Chủ nhà ${detail.profile?.public_name || detail.user.display_name || detail.user.id} — Quản trị`}
+  pageHeading={`Chủ nhà: ${detail.profile?.public_name || detail.user.display_name || detail.user.id}`}
+  activeNav="chu-nha"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={sidebar}
+>
+  <div slot="topbar-right" class="adm-topbar-actions">
+    <a href="/admin/chu-nha" class="adm-btn adm-btn-secondary">← Danh sách chủ nhà</a>
+    <button
+      type="button"
+      class="adm-btn adm-btn-primary"
+      id="btn-record-site-visit"
+      data-user-id={detail.user.id}
+    >
+      + Ghi nhận khảo sát thực tế
+    </button>
+  </div>
+
+  <div class="adm-partners-wrap" id="adm-landlord-detail" data-landlord-id={detail.user.id}>
+    <div id="adm-landlord-toast" class="adm-toast" role="status" aria-live="polite"></div>
+
+    <section class="adm-kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr))" aria-label="Trạng thái chủ nhà">
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Trạng thái tài khoản</span>
+        <strong class="adm-kpi-value" data-testid="landlord-status">
+          {ACCOUNT_STATUS_LABELS[detail.user.status] ?? detail.user.status}
+        </strong>
+        <span class="adm-kpi-sub">{detail.user.phone_e164 || 'Chưa có SĐT'}</span>
+      </article>
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Khảo sát thực tế</span>
+        <strong class="adm-kpi-value" data-testid="site-visit-state">
+          {
+            detail.site_visit.hasApproved
+              ? detail.site_visit.isExpired
+                ? 'Đã hết hạn (>90 ngày)'
+                : 'Còn hiệu lực'
+              : 'Chưa khảo sát'
+          }
+        </strong>
+        <span class="adm-kpi-sub">
+          {
+            detail.site_visit.checkedAt
+              ? `Ngày ${formatDate(detail.site_visit.checkedAt)} · Hết hạn ${formatDate(detail.site_visit.expiresAt)}`
+              : 'Cần khảo sát ≤ 30 ngày để bật quản lý'
+          }
+        </span>
+      </article>
+    </section>
+
+    <section class="adm-card adm-card-table" aria-label="Hồ sơ giấy tờ xác minh" hidden>
+      <div class="adm-card-header">
+        <h2 class="adm-section-title">Giấy tờ xác minh (riêng tư — link hết hạn sau 5 phút)</h2>
+      </div>
+      {
+        detail.verifications.length === 0 ? (
+          <p class="adm-empty">Chủ nhà chưa tải lên giấy tờ xác minh nào.</p>
+        ) : (
+          <div class="adm-table-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>Loại giấy tờ</th>
+                  <th>Trạng thái</th>
+                  <th>Tệp riêng tư</th>
+                  <th>Ghi chú &amp; Khớp tên TK</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.verifications.map((v) => (
+                  <tr data-verification-row={v.id}>
+                    <td>
+                      <strong>{VERIF_LABELS[v.type] ?? v.type}</strong>
+                      <div class="adm-muted">Tải lên {formatDate(v.created_at)}</div>
+                    </td>
+                    <td>
+                      <span
+                        class:list={[
+                          'adm-pill',
+                          v.status === 'approved'
+                            ? 'is-ok'
+                            : v.status === 'rejected'
+                              ? 'is-danger'
+                              : 'is-warn',
+                        ]}
+                        data-verif-status={v.id}
+                      >
+                        {STATUS_LABELS[v.status] ?? v.status}
+                      </span>
+                    </td>
+                    <td>
+                      <a
+                        href={v.signed_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="adm-link"
+                        data-testid={`signed-url-${v.id}`}
+                      >
+                        Xem giấy tờ (tạm thời)
+                      </a>
+                    </td>
+                    <td>
+                      <input
+                        type="text"
+                        class="adm-input"
+                        data-verif-note={v.id}
+                        value={v.note ?? ''}
+                        placeholder="Ghi chú duyệt..."
+                       spellcheck="false"/>
+                      {v.type === 'deposit_account' && (
+                        <label class="adm-check-inline">
+                          <input
+                            type="checkbox"
+                            data-verif-match={v.id}
+                            checked={Boolean(v.account_name_matches)}
+                          />
+                          <span>Tên TK khớp CCCD</span>
+                        </label>
+                      )}
+                    </td>
+                    <td>
+                      <div class="adm-btn-group">
+                        <button
+                          type="button"
+                          class="adm-btn adm-btn-primary"
+                          data-verif-action="approved"
+                          data-verif-id={v.id}
+                        >
+                          Duyệt
+                        </button>
+                        <button
+                          type="button"
+                          class="adm-btn adm-btn-danger"
+                          data-verif-action="rejected"
+                          data-verif-id={v.id}
+                        >
+                          Từ chối
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      }
+    </section>
+
+    <section class="adm-card adm-card-table" aria-label="Tin đăng của chủ nhà">
+      <div class="adm-card-header">
+        <h2 class="adm-section-title">Tin đăng của chủ nhà ({detail.listings.length})</h2>
+      </div>
+      {
+        detail.listings.length === 0 ? (
+          <p class="adm-empty">Chủ nhà chưa có tin đăng nào.</p>
+        ) : (
+          <div class="adm-table-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>Tin đăng</th>
+                  <th>Trạng thái</th>
+                  <th>Do phongtrohcm.com quản lý</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.listings.map((item) => (
+                  <tr data-listing-row={item.id}>
+                    <td>
+                      <strong>{item.title}</strong>
+                      <div class="adm-muted">
+                        {item.public_id} · {item.price_month.toLocaleString('vi-VN')}đ/tháng
+                      </div>
+                    </td>
+                    <td>{LISTING_STATUS_LABELS[item.status] ?? item.status}</td>
+                    <td>
+                      <button
+                        type="button"
+                        class="adm-btn adm-btn-secondary"
+                        data-toggle-managed={item.id}
+                        data-current-managed={item.is_managed ? '1' : '0'}
+                      >
+                        {item.is_managed ? 'Đang bật quản lý (Tắt)' : 'Bật quản lý'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      }
+    </section>
+
+    <section class="adm-card" aria-label="Quản lý khóa tài khoản và danh sách chặn">
+      <h2 class="adm-section-title">Khóa / Tạm khóa tài khoản</h2>
+      <div class="adm-ban-form">
+        <div class="adm-ban-inputs">
+          <input
+            type="text"
+            id="ban-reason"
+            class="adm-input"
+            placeholder="Lý do khóa / tạm khóa..."
+            spellcheck="false"
+          />
+          <input
+            type="text"
+            id="ban-bank-account"
+            class="adm-input"
+            placeholder="Số tài khoản ngân hàng cần chặn (tùy chọn)"
+            spellcheck="false"
+          />
+        </div>
+        <div class="adm-ban-checks">
+          <label class="adm-check-inline">
+            <input type="checkbox" id="ban-block-phone" checked />
+            <span>Chặn SĐT vào danh sách chặn</span>
+          </label>
+          <label class="adm-check-inline">
+            <input type="checkbox" id="ban-block-dhashes" checked />
+            <span>Chặn ảnh trùng vào danh sách chặn</span>
+          </label>
+        </div>
+        <div class="adm-btn-group">
+          <button type="button" class="adm-btn adm-btn-secondary" data-status-action="suspended">
+            Tạm khóa
+          </button>
+          <button
+            type="button"
+            class="adm-btn adm-btn-danger"
+            data-status-action="banned"
+            data-testid="btn-ban-landlord"
+          >
+            Khóa vĩnh viễn &amp; ẩn tin
+          </button>
+          <button type="button" class="adm-btn adm-btn-primary" data-status-action="active">
+            Mở khóa
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const root = document.getElementById('adm-landlord-detail');
+    const toast = document.getElementById('adm-landlord-toast');
+    const userId = root?.dataset.landlordId || '';
+
+    function showToast(msg: string, isError = false) {
+      if (!toast) return;
+      toast.textContent = msg;
+      toast.className = `adm-toast ${isError ? 'is-err' : 'is-ok'}`;
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('[data-verif-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const vid = btn.dataset.verifId;
+        const status = btn.dataset.verifAction;
+        if (!vid || !status) return;
+        const noteEl = document.querySelector<HTMLInputElement>(`[data-verif-note="${vid}"]`);
+        const matchEl = document.querySelector<HTMLInputElement>(`[data-verif-match="${vid}"]`);
+        const res = await fetch(`/api/v1/admin/verifications/${encodeURIComponent(vid)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status,
+            note: noteEl?.value || undefined,
+            account_name_matches: matchEl ? matchEl.checked : undefined,
+          }),
+        });
+        const data = (await res.json()) as { error?: { message_vi?: string } };
+        if (!res.ok) {
+          showToast(data?.error?.message_vi || 'Lỗi cập nhật giấy tờ.', true);
+          return;
+        }
+        showToast('Đã cập nhật trạng thái giấy tờ xác minh.');
+        window.location.reload();
+      });
+    });
+
+    document.getElementById('btn-record-site-visit')?.addEventListener('click', async () => {
+      const res = await fetch(`/api/v1/admin/landlords/${encodeURIComponent(userId)}/site-visit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: 'Khảo sát thực tế bởi quản trị viên' }),
+      });
+      const data = (await res.json()) as { error?: { message_vi?: string } };
+      if (!res.ok) {
+        showToast(data?.error?.message_vi || 'Không thể ghi nhận khảo sát.', true);
+        return;
+      }
+      showToast('Đã ghi nhận khảo sát thực tế.');
+      window.location.reload();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-toggle-managed]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const listingId = btn.dataset.toggleManaged;
+        const current = btn.dataset.currentManaged === '1';
+        if (!listingId) return;
+        const res = await fetch(`/api/v1/admin/listings/${encodeURIComponent(listingId)}/managed`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_managed: !current }),
+        });
+        const data = (await res.json()) as { error?: { message_vi?: string } };
+        if (!res.ok) {
+          showToast(data?.error?.message_vi || 'Không thể cập nhật huy hiệu quản lý.', true);
+          return;
+        }
+        showToast('Đã cập nhật trạng thái quản lý.');
+        window.location.reload();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-status-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const status = btn.dataset.statusAction;
+        if (!status) return;
+        const reason = (document.getElementById('ban-reason') as HTMLInputElement | null)?.value;
+        const bankAccount = (
+          document.getElementById('ban-bank-account') as HTMLInputElement | null
+        )?.value;
+        const blockPhone = (document.getElementById('ban-block-phone') as HTMLInputElement | null)
+          ?.checked;
+        const blockDhashes = (
+          document.getElementById('ban-block-dhashes') as HTMLInputElement | null
+        )?.checked;
+
+        const res = await fetch(`/api/v1/admin/landlords/${encodeURIComponent(userId)}/status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status,
+            reason,
+            block_phone: blockPhone,
+            block_bank_account: bankAccount || undefined,
+            block_dhashes: blockDhashes,
+          }),
+        });
+        const data = (await res.json()) as { error?: { message_vi?: string } };
+        if (!res.ok) {
+          showToast(data?.error?.message_vi || 'Không thể cập nhật trạng thái tài khoản.', true);
+          return;
+        }
+        const statusLabel =
+          status === 'banned' ? 'Đã khóa' : status === 'suspended' ? 'Tạm khóa' : 'Hoạt động';
+        showToast(`Đã cập nhật trạng thái tài khoản: ${statusLabel}.`);
+        window.location.reload();
+      });
+    });
+  </script>
+</AdminShell>

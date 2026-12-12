@@ -1,0 +1,106 @@
+---
+import { areaCollectionHref, schoolCollectionHref } from '@/lib/home-helpers';
+
+interface Props {
+  hotline?: string;
+}
+
+const { hotline = '0976 701 703' } = Astro.props;
+---
+
+<footer class="footer site-footer">
+  <div class="footer-mobile">
+    <img class="wm" src="/brand/wordmark-on-dark.svg" alt="phongtrohcm.com" width="150" height="20" />
+    <p class="footer-tagline">Phòng trọ thật, giá rõ, xem rồi mới cọc. Toàn TP.HCM.</p>
+    <div class="footer-mobile-links">
+      <a href="/phong-tro">Phòng trọ theo quận</a>
+      <a href="/gan-truong">Phòng gần trường</a>
+      <a href="/cam-nang">Cẩm nang thuê trọ</a>
+      <a href="/chu-nha/dang-tin">Đăng phòng miễn phí</a>
+      <a href="/cach-xac-minh">Cách chúng tôi xác minh</a>
+      <a href="/huong-dan/tranh-lua-coc">Báo tin lừa đảo</a>
+      <a href={`tel:${hotline.replace(/\s+/g, '')}`}>Liên hệ</a>
+    </div>
+    <p class="by">
+      © 2026 phongtrohcm.com · một sản phẩm của <a href="https://hoangnhandev.com" target="_blank" rel="noopener noreferrer"><b>HOANGNHAN</b></a>
+    </p>
+  </div>
+
+  <div class="footer-desktop container">
+    <div class="footer-desktop-grid">
+      <div>
+        <img
+          class="wm"
+          src="/brand/wordmark-on-dark.svg"
+          alt="phongtrohcm.com"
+          width="180"
+          height="24"
+          style="height: 24px"
+        />
+        <p class="footer-tagline">Phòng trọ thật, giá rõ, xem rồi mới cọc. Toàn TP.HCM.</p>
+      </div>
+      <div>
+        <b class="footer-col-title">Tìm phòng</b>
+        <a href={areaCollectionHref('binh-thanh')}>Phòng trọ Bình Thạnh</a>
+        <a href={areaCollectionHref('go-vap')}>Phòng trọ Gò Vấp</a>
+        <a href={areaCollectionHref('quan-10')}>Phòng trọ Quận 10</a>
+        <a href="/phong-tro">Tất cả quận</a>
+      </div>
+      <div>
+        <b class="footer-col-title">Gần trường</b>
+        <a href={schoolCollectionHref('dai-hoc-cong-nghe-tphcm-hutech')}>ĐH Hutech</a>
+        <a href={schoolCollectionHref('dai-hoc-van-lang-cs3')}>ĐH Văn Lang</a>
+        <a href={schoolCollectionHref('dai-hoc-cong-nghiep-tphcm')}>ĐH Công nghiệp</a>
+        <a href="/gan-truong">Tất cả trường</a>
+      </div>
+      <div>
+        <b class="footer-col-title">phongtrohcm.com</b>
+        <a href="/cam-nang">Cẩm nang thuê trọ</a>
+        <a href="/chu-nha/dang-tin">Đăng phòng miễn phí</a>
+        <a href="/cach-xac-minh">Cách chúng tôi xác minh</a>
+        <a href="/huong-dan/tranh-lua-coc">Báo tin lừa đảo</a>
+        <a href={`tel:${hotline.replace(/\s+/g, '')}`}>Liên hệ</a>
+      </div>
+    </div>
+    <p class="by">
+      © 2026 phongtrohcm.com · một sản phẩm của <a href="https://hoangnhandev.com" target="_blank" rel="noopener noreferrer"><b>HOANGNHAN</b></a>
+    </p>
+  </div>
+</footer>
+
+<style>
+  .footer-tagline {
+    margin-top: 12px;
+    max-width: 320px;
+  }
+  .footer-mobile-links {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 16px;
+    margin-top: 16px;
+  }
+  .footer-desktop {
+    display: none;
+  }
+  .footer-col-title {
+    display: block;
+    color: #fff;
+  }
+  @media (min-width: 1024px) {
+    .site-footer {
+      padding: 48px 0 40px;
+      margin-top: 80px;
+    }
+    .footer-mobile {
+      display: none;
+    }
+    .footer-desktop {
+      display: block;
+    }
+    .footer-desktop-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr 1fr;
+      gap: 32px;
+    }
+  }
+</style>

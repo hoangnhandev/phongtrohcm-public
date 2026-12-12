@@ -1,0 +1,31 @@
+---
+import Icon from '@/components/Icon.astro';
+
+interface Props {
+  id: string;
+  title: string;
+  open?: boolean;
+}
+
+const { id, title, open = false } = Astro.props;
+---
+
+<div
+  class:list={['sheet-backdrop', { open }]}
+  id={`${id}-backdrop`}
+  data-sheet-backdrop={id}
+  aria-hidden={open ? 'false' : 'true'}
+>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}>
+    <div class="sheet-grab" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <h2 id={`${id}-title`}>{title}</h2>
+      <button type="button" class="iconbtn" aria-label="Đóng" data-sheet-close={id}>
+        <Icon name="x" />
+      </button>
+    </div>
+    <div class="sheet-body">
+      <slot />
+    </div>
+  </div>
+</div>

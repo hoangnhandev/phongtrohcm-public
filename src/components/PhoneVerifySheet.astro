@@ -1,0 +1,406 @@
+---
+/**
+ * Reusable one-time phone verification sheet (D20) for Zalo-authenticated users
+ * who have `phone_verified_at = null`. Reuses the same OTP flow as 06a / 06a2,
+ * and supports the account-merge confirmation path when the phone already belongs
+ * to another user.
+ */
+import { TURNSTILE_TEST_SITE_KEY } from '@/lib/booking';
+import { resolveAppEnv } from '@/lib/robots';
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const appEnv = resolveAppEnv(runtimeEnv?.APP_ENV, process.env.APP_ENV);
+const firebaseApiKey = runtimeEnv?.FIREBASE_API_KEY ?? '';
+const firebaseProjectId = runtimeEnv?.FIREBASE_PROJECT_ID ?? '';
+const turnstileSiteKey = runtimeEnv?.TURNSTILE_SITE_KEY ?? TURNSTILE_TEST_SITE_KEY;
+const { reloadOnSuccess = true } = Astro.props as { reloadOnSuccess?: boolean };
+---
+
+<div
+  id="phone-verify-sheet"
+  class="pvs-backdrop"
+  hidden
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="pvs-title"
+  data-firebase-api-key={firebaseApiKey}
+  data-firebase-project-id={firebaseProjectId}
+  data-reload-on-success={reloadOnSuccess ? '1' : '0'}
+>
+  <div class="pvs-sheet">
+    <div class="pvs-head">
+      <h2 id="pvs-title" class="t-title2">Xác minh số điện thoại</h2>
+      <button type="button" class="iconbtn" id="pvs-close" aria-label="Đóng">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <p class="t-callout muted pvs-desc">
+      Bạn chỉ cần xác minh số điện thoại 1 lần duy nhất trước khi gửi duyệt tin. Các lần đăng nhập sau vẫn dùng Zalo bình thường.
+    </p>
+
+    <div id="pvs-step-phone">
+      <div class="field">
+        <label for="pvs-phone">Số điện thoại</label>
+        <div class="input pvs-input">
+          <span class="pvs-prefix">+84</span>
+          <input id="pvs-phone" type="tel" inputmode="numeric" placeholder="912 345 678" class="pvs-native num" maxlength="14"  spellcheck="false"/>
+        </div>
+      </div>
+      <input
+        type="hidden"
+        id="pvs-turnstile-token"
+        value={appEnv !== 'production' ? 'local-dev-turnstile-ok' : ''}
+        data-sitekey={turnstileSiteKey}
+      />
+      {
+        appEnv === 'production' && (
+          <div
+            class="cf-turnstile"
+            data-sitekey={turnstileSiteKey}
+            data-theme="light"
+            data-size="flexible"
+            data-callback="onPvsTurnstileSuccess"
+            style="margin-top: 12px;"
+          />
+        )
+      }
+      <div id="pvs-recaptcha-container" aria-hidden="true"></div>
+      <p id="pvs-error" class="pvs-error t-foot" role="alert" hidden></p>
+      <button type="button" id="pvs-send-btn" class="btn btn-primary btn-block pvs-btn">
+        Nhận mã xác nhận qua SMS
+      </button>
+    </div>
+
+    <div id="pvs-step-otp" hidden>
+      <p class="t-callout muted">
+        Nhập mã 6 số đã gửi tới <b id="pvs-phone-label" class="num"></b>
+      </p>
+      <div class="field pvs-otp-field">
+        <label for="pvs-code">Mã xác nhận (6 số)</label>
+        <input id="pvs-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" class="input num"  spellcheck="false"/>
+      </div>
+      <p id="pvs-otp-error" class="pvs-error t-foot" role="alert" hidden></p>
+      <button type="button" id="pvs-verify-btn" class="btn btn-primary btn-block pvs-btn">
+        Xác nhận số điện thoại
+      </button>
+    </div>
+
+    <div id="pvs-step-merge" hidden>
+      <p id="pvs-merge-msg" class="t-callout"></p>
+      <button type="button" id="pvs-merge-btn" class="btn btn-primary btn-block pvs-btn">
+        Gộp tài khoản
+      </button>
+    </div>
+  </div>
+</div>
+
+{
+  appEnv === 'production' && (
+    <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer />
+  )
+}
+<script is:inline>
+  window.onPvsTurnstileSuccess = function (token) {
+    const el = document.getElementById('pvs-turnstile-token');
+    if (el) el.value = token;
+  };
+</script>
+<script>
+  import { formatVnE164Display, normalizeVnPhoneToE164 } from '@/lib/auth';
+  import { sendLiveOtp, verifyLiveOtp } from '@/lib/firebase-client';
+
+  const sheet = document.getElementById('phone-verify-sheet');
+  const firebaseApiKey = sheet?.dataset.firebaseApiKey ?? '';
+  const firebaseProjectId = sheet?.dataset.firebaseProjectId ?? '';
+  const turnstileInput = document.getElementById('pvs-turnstile-token') as HTMLInputElement | null;
+  const closeBtn = document.getElementById('pvs-close');
+  const stepPhone = document.getElementById('pvs-step-phone');
+  const stepOtp = document.getElementById('pvs-step-otp');
+  const stepMerge = document.getElementById('pvs-step-merge');
+  const phoneInput = document.getElementById('pvs-phone') as HTMLInputElement | null;
+  const phoneLabel = document.getElementById('pvs-phone-label');
+  const codeInput = document.getElementById('pvs-code') as HTMLInputElement | null;
+  const sendBtn = document.getElementById('pvs-send-btn') as HTMLButtonElement | null;
+  const verifyBtn = document.getElementById('pvs-verify-btn') as HTMLButtonElement | null;
+  const mergeBtn = document.getElementById('pvs-merge-btn') as HTMLButtonElement | null;
+  const mergeMsg = document.getElementById('pvs-merge-msg');
+  const errPhone = document.getElementById('pvs-error');
+  const errOtp = document.getElementById('pvs-otp-error');
+
+  let currentSessionInfo = '';
+  let lastVerifiedIdToken = '';
+
+  function openSheet() {
+    if (!sheet) return;
+    sheet.hidden = false;
+    if (stepPhone) stepPhone.hidden = false;
+    if (stepOtp) stepOtp.hidden = true;
+    if (stepMerge) stepMerge.hidden = true;
+    if (errPhone) errPhone.hidden = true;
+    if (errOtp) errOtp.hidden = true;
+    phoneInput?.focus();
+  }
+
+  function closeSheet() {
+    if (!sheet) return;
+    sheet.hidden = true;
+  }
+
+  window.addEventListener('ptc:open-phone-verify', openSheet);
+  closeBtn?.addEventListener('click', closeSheet);
+  sheet?.addEventListener('click', (e) => {
+    if (e.target === sheet) closeSheet();
+  });
+
+  sendBtn?.addEventListener('click', async () => {
+    if (errPhone) errPhone.hidden = true;
+    const e164 = normalizeVnPhoneToE164(phoneInput?.value ?? '');
+    if (!e164) {
+      if (errPhone) {
+        errPhone.textContent = 'Vui lòng nhập số điện thoại di động Việt Nam hợp lệ.';
+        errPhone.hidden = false;
+      }
+      return;
+    }
+
+    sendBtn.disabled = true;
+    try {
+      const preRes = await fetch('/api/v1/auth/otp/precheck', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: e164,
+          turnstileToken: turnstileInput?.value || 'local-dev-turnstile-ok',
+        }),
+      });
+      const preData = (await preRes.json()) as { error?: { message_vi?: string } };
+      if (!preRes.ok) {
+        if (errPhone) {
+          errPhone.textContent = preData.error?.message_vi ?? 'Không thể gửi mã.';
+          errPhone.hidden = false;
+        }
+        return;
+      }
+
+      if (firebaseApiKey && firebaseProjectId) {
+        const liveRes = await sendLiveOtp({
+          apiKey: firebaseApiKey,
+          projectId: firebaseProjectId,
+          phone: e164,
+          recaptchaContainerId: 'pvs-recaptcha-container',
+        });
+        currentSessionInfo = liveRes.sessionInfo;
+      } else {
+        const emuRes = await fetch('/api/v1/auth/emulator/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: e164 }),
+        });
+        const emuData = (await emuRes.json()) as { sessionInfo?: string };
+        if (!emuRes.ok || !emuData.sessionInfo) return;
+        currentSessionInfo = emuData.sessionInfo;
+      }
+
+      if (phoneLabel) phoneLabel.textContent = formatVnE164Display(e164);
+      if (stepPhone) stepPhone.hidden = true;
+      if (stepOtp) stepOtp.hidden = false;
+      codeInput?.focus();
+    } catch (err) {
+      if (turnstileInput && turnstileInput.dataset.sitekey) {
+        turnstileInput.value = '';
+        (window as unknown as { turnstile?: { reset?: () => void } }).turnstile?.reset?.();
+      }
+      if (errPhone) {
+        errPhone.textContent =
+          err instanceof Error && err.message ? err.message : 'Lỗi kết nối. Vui lòng thử lại.';
+        errPhone.hidden = false;
+      }
+    } finally {
+      sendBtn.disabled = false;
+    }
+  });
+
+  verifyBtn?.addEventListener('click', async () => {
+    if (errOtp) errOtp.hidden = true;
+    const code = (codeInput?.value ?? '').replace(/\D/g, '');
+    if (code.length !== 6) {
+      if (errOtp) {
+        errOtp.textContent = 'Vui lòng nhập đủ 6 chữ số.';
+        errOtp.hidden = false;
+      }
+      return;
+    }
+
+    verifyBtn.disabled = true;
+    try {
+      if (firebaseApiKey && firebaseProjectId) {
+        const liveVerify = await verifyLiveOtp({
+          apiKey: firebaseApiKey,
+          sessionInfo: currentSessionInfo,
+          code,
+        });
+        lastVerifiedIdToken = liveVerify.idToken;
+      } else {
+        const emuRes = await fetch('/api/v1/auth/emulator/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionInfo: currentSessionInfo, code }),
+        });
+        const emuData = (await emuRes.json()) as {
+          idToken?: string;
+          error?: { message_vi?: string };
+        };
+        if (!emuRes.ok || !emuData.idToken) {
+          if (errOtp) {
+            errOtp.textContent = emuData.error?.message_vi ?? 'Mã xác nhận không đúng.';
+            errOtp.hidden = false;
+          }
+          return;
+        }
+        lastVerifiedIdToken = emuData.idToken;
+      }
+      const sessRes = await fetch('/api/v1/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: lastVerifiedIdToken, mode: 'verify_phone' }),
+      });
+      const sessData = (await sessRes.json()) as {
+        status?: string;
+        message_vi?: string;
+        error?: { message_vi?: string };
+      };
+
+      if (sessRes.ok && sessData.status === 'merge_required') {
+        if (stepOtp) stepOtp.hidden = true;
+        if (stepMerge) stepMerge.hidden = false;
+        if (mergeMsg) mergeMsg.textContent = sessData.message_vi ?? 'Xác nhận gộp tài khoản?';
+        return;
+      }
+
+      if (!sessRes.ok) {
+        if (errOtp) {
+          errOtp.textContent = sessData.error?.message_vi ?? 'Không thể xác minh số điện thoại.';
+          errOtp.hidden = false;
+        }
+        return;
+      }
+
+      closeSheet();
+      window.dispatchEvent(new CustomEvent('ptc:phone-verified'));
+      if (sheet?.dataset.reloadOnSuccess !== '0') {
+        window.location.reload();
+      }
+    } catch (err) {
+      if (errOtp) {
+        errOtp.textContent =
+          err instanceof Error && err.message && !err.message.includes('INVALID_CODE')
+            ? err.message
+            : 'Mã xác nhận không đúng. Vui lòng kiểm tra lại.';
+        errOtp.hidden = false;
+      }
+    } finally {
+      verifyBtn.disabled = false;
+    }
+  });
+
+  mergeBtn?.addEventListener('click', async () => {
+    if (!lastVerifiedIdToken) return;
+    mergeBtn.disabled = true;
+    try {
+      const res = await fetch('/api/v1/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: lastVerifiedIdToken, mode: 'merge' }),
+      });
+      if (res.ok) {
+        closeSheet();
+        window.dispatchEvent(new CustomEvent('ptc:phone-verified'));
+        if (sheet?.dataset.reloadOnSuccess !== '0') {
+          window.location.reload();
+        }
+      }
+    } finally {
+      mergeBtn.disabled = false;
+    }
+  });
+</script>
+
+<style>
+  .pvs-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(18, 35, 42, 0.5);
+    display: grid;
+    place-items: end center;
+    padding: 16px;
+  }
+
+  .pvs-backdrop[hidden] {
+    display: none;
+  }
+
+  .pvs-sheet {
+    width: 100%;
+    max-width: 440px;
+    background: #fff;
+    border-radius: 20px;
+    padding: 20px;
+    box-shadow: var(--sh-3);
+  }
+
+  .pvs-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .pvs-desc {
+    margin-top: 8px;
+    margin-bottom: 16px;
+  }
+
+  .pvs-input {
+    height: 48px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .pvs-prefix {
+    padding-right: 8px;
+    border-right: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+
+  .pvs-native {
+    border: 0;
+    outline: 0;
+    background: transparent;
+    width: 100%;
+    font: inherit;
+  }
+
+  .pvs-otp-field {
+    margin-top: 12px;
+  }
+
+  .pvs-error {
+    color: var(--danger);
+    margin-top: 8px;
+  }
+
+  .pvs-btn {
+    margin-top: 16px;
+    height: 48px;
+  }
+
+  @media (min-width: 768px) {
+    .pvs-backdrop {
+      place-items: center;
+    }
+  }
+</style>

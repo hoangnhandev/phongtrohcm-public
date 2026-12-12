@@ -1,0 +1,198 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import '@/styles/admin.css';
+import Icon from '@/components/Icon.astro';
+import type { IconName } from '@/components/icon-types';
+
+interface SidebarCounts {
+  queue?: number;
+  leads?: number;
+  viewings?: number;
+  managed?: number;
+  partners?: number;
+  self?: number;
+  reports?: number;
+}
+
+interface Props {
+  title: string;
+  pageHeading: string;
+  activeNav:
+    | 'duyet'
+    | 'crm'
+    | 'lich-xem'
+    | 'phong-quan-ly'
+    | 'doi-tac'
+    | 'chu-nha'
+    | 'dang-cheo'
+    | 'bao-cao'
+    | 'so-lieu'
+    | 'cai-dat';
+  adminName?: string;
+  counts?: SidebarCounts;
+}
+
+const {
+  title,
+  pageHeading,
+  activeNav,
+  adminName = 'Nhân Hoàng',
+  counts = {},
+} = Astro.props;
+
+const initials = adminName
+  .trim()
+  .split(/\s+/)
+  .map((part) => part[0] ?? '')
+  .join('')
+  .slice(0, 2)
+  .toUpperCase() || 'NH';
+
+const navItems: Array<{
+  id: Props['activeNav'];
+  label: string;
+  href: string;
+  icon: IconName;
+  badge?: number;
+}> = [
+  { id: 'duyet', label: 'Duyệt tin', href: '/admin/duyet', icon: 'file-text', badge: counts.queue },
+  { id: 'crm', label: 'Lead và CRM', href: '/admin/crm', icon: 'users', badge: counts.leads },
+  {
+    id: 'lich-xem',
+    label: 'Lịch xem',
+    href: '/admin/crm?view=viewings',
+    icon: 'calendar',
+    badge: counts.viewings,
+  },
+  {
+    id: 'phong-quan-ly',
+    label: 'Phòng quản lý',
+    href: '/admin/duyet?filter=managed',
+    icon: 'home',
+    badge: counts.managed,
+  },
+  {
+    id: 'doi-tac',
+    label: 'Nhà trọ đối tác',
+    href: '/admin/doi-tac',
+    icon: 'building-2',
+    badge: counts.partners,
+  },
+  {
+    id: 'chu-nha',
+    label: 'Chủ nhà tự đăng',
+    href: '/admin/chu-nha',
+    icon: 'user',
+    badge: counts.self,
+  },
+  {
+    id: 'dang-cheo',
+    label: 'Đăng chéo',
+    href: '/admin/dang-cheo',
+    icon: 'share-2',
+  },
+  {
+    id: 'bao-cao',
+    label: 'Báo cáo vi phạm',
+    href: '/admin/bao-cao',
+    icon: 'flag',
+    badge: counts.reports,
+  },
+  { id: 'so-lieu', label: 'Số liệu tuần', href: '/admin/so-lieu', icon: 'receipt-text' },
+  { id: 'cai-dat', label: 'Cài đặt', href: '/admin/cai-dat', icon: 'sliders-horizontal' },
+];
+---
+
+<BaseLayout title={title} robots="noindex, nofollow">
+  <div class="adm-shell">
+    <aside class="adm-sidebar" aria-label="Điều hướng quản trị">
+      <a href="/admin/duyet" class="adm-brand">
+        <img
+          src="/brand/logo-icon.svg"
+          alt=""
+          class="adm-brand-logo"
+          width="34"
+          height="34"
+        />
+        <span class="adm-brand-text">
+          <strong class="adm-brand-title">Quản trị</strong>
+          <span class="adm-brand-sub">phongtrohcm.com</span>
+        </span>
+      </a>
+
+      <nav class="adm-nav">
+        {
+          navItems.map((item) => {
+            const isActive = item.id === activeNav;
+            return (
+              <a
+                href={item.href}
+                class:list={['adm-nav-item', { 'is-active': isActive }]}
+                aria-current={isActive ? 'page' : undefined}
+              >
+                <Icon name={item.icon} size="md" class="adm-nav-ico" />
+                <span class="adm-nav-label">{item.label}</span>
+                {typeof item.badge === 'number' && (
+                  <span
+                    class:list={['adm-nav-badge', { 'is-active': isActive }]}
+                    data-nav-badge={item.id}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </a>
+            );
+          })
+        }
+      </nav>
+
+      <div class="adm-user">
+        <span class="adm-avatar" aria-hidden="true">{initials}</span>
+        <div class="adm-user-meta">
+          <strong class="adm-user-name">{adminName}</strong>
+          <span class="adm-user-role">Quản trị viên</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="adm-main">
+      <header class="adm-topbar">
+        <div class="adm-topbar-left">
+          <h1 class="adm-page-title">{pageHeading}</h1>
+        </div>
+        <div class="adm-topbar-right">
+          <slot name="topbar-right" />
+        </div>
+      </header>
+
+      <div class="adm-content">
+        <slot />
+      </div>
+    </div>
+  </div>
+  <script is:inline>
+    (function () {
+      function scrollActiveAdminNav() {
+        const nav = document.querySelector('.adm-nav');
+        const active = nav && nav.querySelector('.adm-nav-item.is-active');
+        if (!nav || !active || nav.scrollWidth <= nav.clientWidth) return;
+        const navRect = nav.getBoundingClientRect();
+        const itemRect = active.getBoundingClientRect();
+        const targetLeft =
+          nav.scrollLeft + (itemRect.left - navRect.left) - (navRect.width - itemRect.width) / 2;
+        const clamped = Math.max(0, Math.min(targetLeft, nav.scrollWidth - nav.clientWidth));
+        if (typeof nav.scrollTo === 'function') {
+          nav.scrollTo({ left: clamped, behavior: 'auto' });
+        } else {
+          nav.scrollLeft = clamped;
+        }
+      }
+      scrollActiveAdminNav();
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(scrollActiveAdminNav);
+      }
+      window.addEventListener('load', scrollActiveAdminNav, { once: true });
+      window.addEventListener('resize', scrollActiveAdminNav, { passive: true });
+    })();
+  </script>
+</BaseLayout>

@@ -1,0 +1,451 @@
+---
+import { isNull } from 'drizzle-orm';
+import AdminShell from '@/components/AdminShell.astro';
+import { createDb } from '@/db';
+import { partners } from '@/db/schema';
+import { getPartnerPublicName } from '@/lib/partners';
+import {
+  getAdminCrosspostData,
+  getAdminOpsSidebarCounts,
+  listCrosspostListings,
+} from '@/server/admin-ops';
+import { getSessionUser } from '@/server/auth';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const partnerIdParam = Astro.url.searchParams.get('partner_id')?.trim() || '';
+const groupParam = Astro.url.searchParams.get('group')?.trim() || 'Phong tro Binh Thanh';
+const requestedListingId = Astro.url.searchParams.get('listing_id')?.trim() || '';
+
+const [sidebar, partnerOptions, listingOptions] = await Promise.all([
+  getAdminOpsSidebarCounts(db),
+  db
+    .select({ id: partners.id, name: partners.name, display_name: partners.display_name })
+    .from(partners)
+    .where(isNull(partners.deleted_at)),
+  listCrosspostListings(db, partnerIdParam || undefined),
+]);
+
+const selectedListingId =
+  (requestedListingId && listingOptions.some((l) => l.id === requestedListingId)
+    ? requestedListingId
+    : listingOptions[0]?.id) || '';
+
+const baseUrl = `${Astro.url.protocol}//${Astro.url.host}`;
+const crosspostData = selectedListingId
+  ? await getAdminCrosspostData(db, selectedListingId, {
+      baseUrl,
+      groupName: groupParam,
+      hotline: Astro.locals.runtime?.env?.HOTLINE,
+    })
+  : null;
+
+const initialPayloadJson = JSON.stringify({
+  listingId: selectedListingId,
+  groupName: groupParam,
+  data: crosspostData,
+}).replace(/</g, '\\u003c');
+---
+
+<AdminShell
+  title="Đăng chéo Facebook / Zalo — Quản trị phongtrohcm.com"
+  pageHeading="Đăng chéo"
+  activeNav="dang-cheo"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={sidebar}
+>
+  <div slot="topbar-right" class="ops-topbar-controls">
+    <form method="get" action="/admin/dang-cheo" class="ops-topbar-controls">
+      <select
+        name="partner_id"
+        class="adm-queue-partner-select"
+        aria-label="Lọc theo đối tác"
+        onchange="this.form.submit()"
+      >
+        <option value="" selected={!partnerIdParam}>Tất cả đối tác</option>
+        <option value="self" selected={partnerIdParam === 'self'}>Chủ nhà tự đăng</option>
+        {
+          partnerOptions.map((p) => (
+            <option value={p.id} selected={partnerIdParam === p.id}>
+              {getPartnerPublicName(p)}
+            </option>
+          ))
+        }
+      </select>
+    </form>
+  </div>
+
+  <div class="ops-grid" data-crosspost-root>
+    <section class="ops-card">
+      <h2 class="ops-card-title">Chọn tin và nhóm đăng</h2>
+      <form method="get" action="/admin/dang-cheo" class="ops-form-row" id="cp-select-form">
+        {partnerIdParam && <input type="hidden" name="partner_id" value={partnerIdParam} />}
+        <label class="ops-field">
+          <span class="ops-label">Tin đăng</span>
+          <select name="listing_id" id="cp-listing-select" class="input" onchange="this.form.submit()">
+            {
+              listingOptions.length === 0 ? (
+                <option value="">Chưa có tin đăng khả dụng</option>
+              ) : (
+                listingOptions.map((item) => (
+                  <option value={item.id} selected={item.id === selectedListingId}>
+                    {item.title} ({item.area_name ?? 'TP.HCM'})
+                  </option>
+                ))
+              )
+            }
+          </select>
+        </label>
+
+        <label class="ops-field">
+          <span class="ops-label">Tên nhóm (tạo UTM campaign)</span>
+          <input
+            type="text"
+            name="group"
+            id="cp-group-input"
+            class="input"
+            value={groupParam}
+            placeholder="Ví dụ: Phong tro Binh Thanh"
+            spellcheck="false"
+          />
+        </label>
+
+        <div class="ops-field-actions">
+          <button type="submit" class="adm-btn adm-btn-secondary">Cập nhật mẫu</button>
+          {
+            crosspostData && crosspostData.photos.length > 0 && (
+              <button
+                type="button"
+                class="adm-btn adm-btn-secondary"
+                id="cp-download-zip-btn"
+                data-photo-count={crosspostData.photos.length}
+              >
+                Tải {crosspostData.photos.length} ảnh (.zip)
+              </button>
+            )
+          }
+        </div>
+      </form>
+      <p class="ops-hint" id="cp-status-msg" role="status" aria-live="polite"></p>
+    </section>
+
+    {
+      crosspostData ? (
+        <>
+          <div class="ops-two-col">
+            <section class="ops-card">
+              <div class="ops-card-head">
+                <h2 class="ops-card-title">Mẫu Facebook Group</h2>
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  id="cp-copy-fb-btn"
+                  data-copy-target="cp-fb-text"
+                >
+                  Sao chép Facebook
+                </button>
+              </div>
+              <textarea
+                id="cp-fb-text"
+                class="input ops-textarea"
+                aria-label="Nội dung mẫu Facebook Group"
+                rows={11}
+                readonly
+                spellcheck="false"
+              >{crosspostData.templates.facebookText}</textarea>
+              <p class="ops-meta-line">
+                UTM: <code>{crosspostData.templates.groupSlug}</code>
+              </p>
+            </section>
+
+            <section class="ops-card">
+              <div class="ops-card-head">
+                <h2 class="ops-card-title">Mẫu Zalo Group</h2>
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  id="cp-copy-zalo-btn"
+                  data-copy-target="cp-zalo-text"
+                >
+                  Sao chép Zalo
+                </button>
+              </div>
+              <textarea
+                id="cp-zalo-text"
+                class="input ops-textarea"
+                aria-label="Nội dung mẫu Zalo Group"
+                rows={11}
+                readonly
+                spellcheck="false"
+              >{crosspostData.templates.zaloText}</textarea>
+              <p class="ops-meta-line">
+                Ngắn gọn, không hashtag, luôn giữ hotline 0976 701 703.
+              </p>
+            </section>
+          </div>
+
+          <section class="ops-card">
+            <h2 class="ops-card-title">Ghi nhận đã đăng chéo</h2>
+            <form id="cp-log-form" class="ops-form-row">
+              <label class="ops-field">
+                <span class="ops-label">Kênh</span>
+                <select name="channel" id="cp-log-channel" class="input">
+                  <option value="facebook_group">Facebook Group</option>
+                  <option value="zalo_group">Zalo Group</option>
+                  <option value="other">Kênh khác</option>
+                </select>
+              </label>
+
+              <label class="ops-field">
+                <span class="ops-label">Tên nhóm đã đăng</span>
+                <input
+                  type="text"
+                  name="groupName"
+                  id="cp-log-group"
+                  class="input"
+                  value={groupParam}
+                  required
+                  spellcheck="false"
+                />
+              </label>
+
+              <label class="ops-field">
+                <span class="ops-label">Link bài đăng (tuỳ chọn)</span>
+                <input
+                  type="url"
+                  name="url"
+                  id="cp-log-url"
+                  class="input"
+                  placeholder="https://www.facebook.com/groups/..."
+                  spellcheck="false"
+                />
+              </label>
+
+              <div class="ops-field-actions">
+                <button type="submit" class="adm-btn adm-btn-primary" id="cp-log-submit">
+                  Lưu nhật ký
+                </button>
+              </div>
+            </form>
+
+            <div class="ops-table-wrap">
+              <table class="ops-table">
+                <thead>
+                  <tr>
+                    <th>Kênh</th>
+                    <th>Nhóm</th>
+                    <th>Link bài</th>
+                    <th>Thời gian</th>
+                  </tr>
+                </thead>
+                <tbody id="cp-log-tbody">
+                  {
+                    crosspostData.logs.length === 0 ? (
+                      <tr data-empty-row>
+                        <td colspan="4" class="ops-empty-cell">Chưa có lịch sử đăng chéo cho tin này.</td>
+                      </tr>
+                    ) : (
+                      crosspostData.logs.map((log) => (
+                        <tr>
+                          <td>{log.channel === 'facebook_group' ? 'Facebook' : log.channel === 'zalo_group' ? 'Zalo' : 'Khác'}</td>
+                          <td>{log.groupName}</td>
+                          <td>
+                            {log.url ? (
+                              <a href={log.url} target="_blank" rel="noopener noreferrer">
+                                Mở bài đăng
+                              </a>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td>{new Date(log.postedAt * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</td>
+                        </tr>
+                      ))
+                    )
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : (
+        <section class="ops-card">
+          <p class="ops-empty-cell">Không tìm thấy tin đăng nào để tạo mẫu đăng chéo.</p>
+        </section>
+      )
+    }
+  </div>
+
+  <script id="cp-initial-data" type="application/json" set:html={initialPayloadJson} />
+</AdminShell>
+
+<script>
+  import { buildStoreZip } from '@/lib/crosspost';
+
+  const rawEl = document.getElementById('cp-initial-data');
+  const payload = rawEl ? JSON.parse(rawEl.textContent || '{}') : {};
+  const statusEl = document.getElementById('cp-status-msg');
+
+  function setStatus(msg: string) {
+    if (statusEl) statusEl.textContent = msg;
+  }
+
+  async function copyTextSafe(text: string): Promise<boolean> {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback for WebKit / iOS Safari without clipboard permission
+      }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-target]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetId = btn.dataset.copyTarget;
+      const target = targetId ? (document.getElementById(targetId) as HTMLTextAreaElement | null) : null;
+      if (!target) return;
+      const ok = await copyTextSafe(target.value);
+      const orig = btn.dataset.origLabel || btn.textContent || 'Sao chép';
+      btn.dataset.origLabel = orig;
+      if (ok) {
+        btn.textContent = 'Đã sao chép';
+        btn.dataset.copied = 'true';
+        setStatus('Đã sao chép nội dung vào bộ nhớ tạm.');
+        window.setTimeout(() => {
+          btn.textContent = orig;
+        }, 2000);
+      } else {
+        setStatus('Không thể tự động sao chép, vui lòng bôi đen và copy thủ công.');
+      }
+    });
+  });
+
+  const zipBtn = document.getElementById('cp-download-zip-btn') as HTMLButtonElement | null;
+  if (zipBtn && payload?.data?.photos?.length) {
+    zipBtn.addEventListener('click', async () => {
+      zipBtn.disabled = true;
+      setStatus('Đang tải ảnh và nén file .zip...');
+      try {
+        const files: Array<{ name: string; data: Uint8Array }> = [];
+        for (const p of payload.data.photos as Array<{ url960: string; filename: string }>) {
+          const res = await fetch(p.url960);
+          if (!res.ok) continue;
+          const buf = await res.arrayBuffer();
+          files.push({ name: p.filename, data: new Uint8Array(buf) });
+        }
+        if (files.length === 0) {
+          setStatus('Không tải được ảnh nào để nén.');
+          return;
+        }
+        const zipBytes = buildStoreZip(files);
+        const blob = new Blob([zipBytes as unknown as BlobPart], { type: 'application/zip' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${payload.data.listing.slug}-photos.zip`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        setStatus(`Đã tải ${files.length} ảnh dạng .zip.`);
+      } catch {
+        setStatus('Lỗi khi tạo file .zip ảnh.');
+      } finally {
+        zipBtn.disabled = false;
+      }
+    });
+  }
+
+  const logForm = document.getElementById('cp-log-form') as HTMLFormElement | null;
+  const logTbody = document.getElementById('cp-log-tbody');
+  if (logForm && payload?.listingId) {
+    logForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const channel = (document.getElementById('cp-log-channel') as unknown as HTMLSelectElement).value;
+      const groupName = (document.getElementById('cp-log-group') as unknown as HTMLInputElement).value.trim();
+      const url = (document.getElementById('cp-log-url') as unknown as HTMLInputElement).value.trim();
+      if (!groupName) {
+        setStatus('Vui lòng nhập tên nhóm.');
+        return;
+      }
+      const res = await fetch(`/api/v1/admin/crosspost/${encodeURIComponent(payload.listingId)}/log`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel, groupName, url: url || undefined }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        entry?: { channel: string; groupName: string; url: string | null; postedAt: number };
+        error?: { message_vi?: string };
+      };
+      if (!res.ok || !json.ok || !json.entry) {
+        setStatus(json.error?.message_vi || 'Không thể lưu nhật ký đăng chéo.');
+        return;
+      }
+      setStatus('Đã lưu nhật ký đăng chéo.');
+      (document.getElementById('cp-log-url') as HTMLInputElement).value = '';
+      if (logTbody) {
+        const emptyRow = logTbody.querySelector('[data-empty-row]');
+        if (emptyRow) emptyRow.remove();
+        const tr = document.createElement('tr');
+        const chLabel =
+          json.entry.channel === 'facebook_group'
+            ? 'Facebook'
+            : json.entry.channel === 'zalo_group'
+              ? 'Zalo'
+              : 'Khác';
+        const tdCh = document.createElement('td');
+        tdCh.textContent = chLabel;
+        const tdGroup = document.createElement('td');
+        tdGroup.textContent = json.entry.groupName;
+        const tdUrl = document.createElement('td');
+        if (json.entry.url) {
+          const a = document.createElement('a');
+          a.href = json.entry.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = 'Mở bài đăng';
+          tdUrl.appendChild(a);
+        } else {
+          tdUrl.textContent = '—';
+        }
+        const tdTime = document.createElement('td');
+        tdTime.textContent = new Date(json.entry.postedAt * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+        tr.appendChild(tdCh);
+        tr.appendChild(tdGroup);
+        tr.appendChild(tdUrl);
+        tr.appendChild(tdTime);
+        logTbody.insertBefore(tr, logTbody.firstChild);
+      }
+    });
+  }
+</script>

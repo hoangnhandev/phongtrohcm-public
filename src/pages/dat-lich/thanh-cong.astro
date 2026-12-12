@@ -1,0 +1,137 @@
+---
+import Icon from '@/components/Icon.astro';
+import { formatHotlineDisplay } from '@/lib/booking';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+
+const env = Astro.locals.runtime?.env;
+const hotlineDisplay = formatHotlineDisplay(env?.HOTLINE);
+const hotlineDigits = (env?.HOTLINE ?? '0976701703').replace(/\D/g, '');
+
+const whenParam = Astro.url.searchParams.get('when') ?? '';
+const roomParam = Astro.url.searchParams.get('room') ?? '';
+const phoneParam = Astro.url.searchParams.get('phone') ?? '';
+
+Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+---
+
+<BaseLayout
+  title="Đã đặt lịch xem phòng · phongtrohcm.com"
+  description="Xác nhận đặt lịch xem phòng tại phongtrohcm.com."
+>
+  <main class="bk-page">
+    <div class="bk-page-card">
+      <span class="bk-ok-circle" aria-hidden="true">
+        <Icon name="check" />
+      </span>
+      <h1 class="t-title1 bk-ok-title">Đã đặt lịch xem</h1>
+      {
+        (whenParam || roomParam) && (
+          <p class="t-callout muted bk-ok-sub">
+            {whenParam && (
+              <>
+                {whenParam}
+                <br />
+              </>
+            )}
+            {roomParam}
+          </p>
+        )
+      }
+
+      <div class="group bk-ok-group">
+        <div class="li">
+          <span class="icotile"><Icon name="phone" size="sm" /></span>
+          <div class="grow t-callout">Chủ nhà hoặc đối tác sẽ liên hệ bạn để xác nhận lịch</div>
+        </div>
+        <div class="li">
+          <span class="icotile"><Icon name="map-pin" size="sm" /></span>
+          <div class="grow t-callout">
+            Vị trí chính xác gửi qua Zalo {phoneParam ? <b class="num">{phoneParam}</b> : 'của bạn'}
+          </div>
+        </div>
+        <div class="li">
+          <span class="icotile"><Icon name="bell" size="sm" /></span>
+          <div class="grow t-callout">Nhắc lịch trước 1 giờ</div>
+        </div>
+      </div>
+
+      <div class="notice notice-warn bk-ok-warn">
+        <Icon name="alert-triangle" />
+        <div>
+          <b>Đừng chuyển cọc trước buổi xem.</b> Nếu ai đó nhắn đòi cọc giữ chỗ, hãy gọi{' '}
+          <a href={`tel:+84${hotlineDigits.replace(/^0/, '')}`} class="bk-hotline-link">
+            {hotlineDisplay}
+          </a>.
+        </div>
+      </div>
+
+      <div class="bk-page-actions">
+        <a href="/" class="btn btn-primary btn-block">Về trang chủ</a>
+      </div>
+    </div>
+  </main>
+</BaseLayout>
+
+<style>
+  .bk-page {
+    min-height: 100dvh;
+    background: var(--canvas);
+    display: grid;
+    place-items: center;
+    padding: 24px 16px;
+  }
+
+  .bk-page-card {
+    width: 100%;
+    max-width: 440px;
+    background: #fff;
+    border-radius: 20px;
+    padding: 28px 20px 24px;
+    box-shadow: var(--sh-2);
+    text-align: center;
+  }
+
+  .bk-ok-circle {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: var(--ok-50);
+    color: var(--ok);
+    display: inline-grid;
+    place-items: center;
+  }
+
+  .bk-ok-circle :global(.ic) {
+    width: 32px;
+    height: 32px;
+  }
+
+  .bk-ok-title {
+    margin-top: 12px;
+  }
+
+  .bk-ok-sub {
+    margin-top: 4px;
+  }
+
+  .bk-ok-group {
+    text-align: left;
+    margin-top: 20px;
+  }
+
+  .bk-ok-warn {
+    text-align: left;
+    margin-top: 12px;
+  }
+
+  .bk-hotline-link {
+    color: inherit;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .bk-page-actions {
+    margin-top: 20px;
+  }
+</style>

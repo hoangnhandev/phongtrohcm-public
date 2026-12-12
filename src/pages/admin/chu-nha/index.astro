@@ -1,0 +1,145 @@
+---
+import AdminShell from '@/components/AdminShell.astro';
+import { createDb } from '@/db';
+import { getAdminSidebarCounts } from '@/server/admin-sidebar';
+import { getSessionUser } from '@/server/auth';
+import { listAdminLandlords } from '@/server/verifications-admin';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const statusFilter = Astro.url.searchParams.get('status') || undefined;
+const verifiedFilter = Astro.url.searchParams.get('verified') || undefined;
+const q = Astro.url.searchParams.get('q') || undefined;
+
+const [data, sidebar] = await Promise.all([
+  listAdminLandlords(db, {
+    status: statusFilter,
+    verified: verifiedFilter,
+    q,
+  }),
+  getAdminSidebarCounts(db),
+]);
+
+function formatStatusVi(status: string): string {
+  if (status === 'banned') return 'Đã khóa';
+  if (status === 'suspended') return 'Tạm khóa';
+  return 'Hoạt động';
+}
+---
+
+<AdminShell
+  title="Chủ nhà tự đăng — Quản trị phongtrohcm.com"
+  pageHeading="Chủ nhà tự đăng & Xác minh"
+  activeNav="chu-nha"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={sidebar}
+>
+  <div class="adm-partners-wrap" data-testid="admin-landlords-page">
+    <section class="adm-kpi-grid" aria-label="Tổng quan chủ nhà tự đăng">
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Tổng chủ nhà tự đăng</span>
+        <strong class="adm-kpi-value">{data.counts.total}</strong>
+        <span class="adm-kpi-sub">tài khoản chủ nhà</span>
+      </article>
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Bị khóa / tạm khóa</span>
+        <strong class="adm-kpi-value">{data.counts.banned}</strong>
+        <span class="adm-kpi-sub">tạm khóa hoặc đã khóa</span>
+      </article>
+    </section>
+
+    <form class="adm-filter-bar" method="get" action="/admin/chu-nha">
+      <input
+        type="search"
+        name="q"
+        value={q ?? ''}
+        placeholder="Tìm theo tên, SĐT hoặc ID..."
+        class="adm-input"
+        aria-label="Tìm chủ nhà"
+       spellcheck="false"/>
+      <select name="status" class="adm-select" aria-label="Lọc trạng thái tài khoản">
+        <option value="">Tất cả trạng thái</option>
+        <option value="active" selected={statusFilter === 'active'}>Hoạt động</option>
+        <option value="suspended" selected={statusFilter === 'suspended'}>Tạm khóa</option>
+        <option value="banned" selected={statusFilter === 'banned'}>Đã khóa</option>
+      </select>
+      <button type="submit" class="adm-btn adm-btn-secondary">Lọc</button>
+    </form>
+
+    <section class="adm-table-card" aria-label="Danh sách chủ nhà tự đăng">
+      {
+        data.items.length === 0 ? (
+          <p class="adm-empty">Chưa có chủ nhà nào khớp bộ lọc.</p>
+        ) : (
+          <div class="adm-table-wrap">
+            <table class="adm-table">
+              <thead>
+                <tr>
+                  <th>Chủ nhà</th>
+                  <th>Số điện thoại</th>
+                  <th>Trạng thái</th>
+                  <th>SĐT đã xác minh</th>
+                  <th>Tin đăng</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((item) => (
+                  <tr data-landlord-id={item.id}>
+                    <td>
+                      <strong>{item.public_name || item.display_name || item.id}</strong>
+                      <div class="adm-muted">{item.id}</div>
+                    </td>
+                    <td>{item.phone_e164 || 'Chưa xác minh SĐT'}</td>
+                    <td>
+                      <span
+                        class:list={[
+                          'adm-pill',
+                          item.status === 'active'
+                            ? 'is-ok'
+                            : item.status === 'banned'
+                              ? 'is-danger'
+                              : 'is-warn',
+                        ]}
+                      >
+                        {formatStatusVi(item.status)}
+                      </span>
+                    </td>
+                    <td>
+                      {item.phone_e164 ? (
+                        <span class="adm-pill is-ok">Đã xác minh</span>
+                      ) : (
+                        <span class="adm-muted">Chưa xác minh</span>
+                      )}
+                    </td>
+                    <td>
+                      {item.active_listings} đang hiển thị / {item.total_listings} tổng
+                    </td>
+                    <td>
+                      <a
+                        href={`/admin/chu-nha/${item.id}`}
+                        class="adm-btn adm-btn-secondary"
+                        data-testid={`open-landlord-${item.id}`}
+                      >
+                        Xem &amp; duyệt
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      }
+    </section>
+  </div>
+</AdminShell>

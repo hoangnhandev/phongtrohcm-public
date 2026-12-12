@@ -1,0 +1,31 @@
+---
+interface Option {
+  value: string;
+  label: string;
+}
+
+interface Props {
+  options: Option[];
+  activeValue: string;
+  name?: string;
+  class?: string;
+}
+
+const { options, activeValue, name = 'segmented', class: className = '' } = Astro.props;
+---
+
+<div class={`seg ${className}`.trim()} role="tablist" data-seg={name}>
+  {
+    options.map((opt) => (
+      <button
+        type="button"
+        role="tab"
+        aria-selected={opt.value === activeValue ? 'true' : 'false'}
+        class:list={[{ on: opt.value === activeValue }]}
+        data-value={opt.value}
+      >
+        {opt.label}
+      </button>
+    ))
+  }
+</div>

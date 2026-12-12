@@ -1,0 +1,28 @@
+---
+interface Props {
+  active?: boolean;
+  soft?: boolean;
+  href?: string;
+  count?: number;
+  class?: string;
+}
+
+const { active = false, soft = false, href, count, class: className = '' } = Astro.props;
+const classes = ['chip', active ? 'on' : '', soft ? 'soft' : '', className]
+  .filter(Boolean)
+  .join(' ');
+---
+
+{
+  href ? (
+    <a href={href} class={classes}>
+      <slot />
+      {count !== undefined && <span class="count num">{count}</span>}
+    </a>
+  ) : (
+    <button type="button" class={classes} aria-pressed={active ? 'true' : 'false'}>
+      <slot />
+      {count !== undefined && <span class="count num">{count}</span>}
+    </button>
+  )
+}

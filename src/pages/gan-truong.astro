@@ -1,0 +1,162 @@
+---
+import Icon from '@/components/Icon.astro';
+import StaticPage from '@/components/StaticPage.astro';
+import { AREAS_SEED } from '@/db/data/geo-areas';
+import { SCHOOLS_SEED } from '@/db/data/geo-schools';
+
+const areaMap = new Map(AREAS_SEED.map((a) => [a.id, a]));
+
+interface SchoolGroup {
+  areaId: string;
+  areaName: string;
+  schools: typeof SCHOOLS_SEED;
+}
+
+const groupMap = new Map<string, SchoolGroup>();
+for (const school of SCHOOLS_SEED) {
+  const area = areaMap.get(school.area_id);
+  const areaId = area?.id ?? 'other';
+  const areaName = area?.name ?? 'Khu vực khác';
+  const existing = groupMap.get(areaId);
+  if (existing) {
+    existing.schools.push(school);
+  } else {
+    groupMap.set(areaId, { areaId, areaName, schools: [school] });
+  }
+}
+
+const groups = Array.from(groupMap.values()).sort((a, b) =>
+  a.areaName.localeCompare(b.areaName, 'vi')
+);
+---
+
+<StaticPage
+  title="Phòng trọ gần trường đại học tại TP.HCM · phongtrohcm.com"
+  description="Tìm phòng trọ thật gần các trường đại học tại TP.HCM: HUTECH, Bách Khoa, Kinh Tế, Ngoại Thương, Tôn Đức Thắng, Sư Phạm Kỹ Thuật và nhiều trường khác."
+  heading="Phòng trọ gần trường đại học"
+  eyebrow="Gần trường"
+  wideContent={true}
+>
+  <p class="t-callout muted" style="margin-bottom: 20px">
+    Chọn trường đại học tại TP.HCM để xem danh sách phòng trọ gần khuôn viên, công khai rõ 5 khoản
+    chi phí hàng tháng.
+  </p>
+  <div class="schools-groups">
+    {
+      groups.map((group) => (
+        <section class="school-group" aria-labelledby={`area-${group.areaId}`}>
+          <h2 id={`area-${group.areaId}`} class="t-title2 school-group-title">
+            {group.areaName}
+          </h2>
+          <div class="school-grid">
+            {group.schools.map((school) => (
+              <a class="school-card" href={`/phong-tro/gan-${school.slug}`}>
+                <span class="school-card-icon" aria-hidden="true">
+                  <Icon name="graduation-cap" size="sm" />
+                </span>
+                <span class="school-card-body">
+                  <b class="school-card-short">{school.short_name}</b>
+                  <span class="school-card-name t-foot muted">{school.name}</span>
+                </span>
+                <Icon name="chevron-right" size="sm" />
+              </a>
+            ))}
+          </div>
+        </section>
+      ))
+    }
+  </div>
+</StaticPage>
+
+<style>
+  .schools-groups {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 24px;
+    align-items: start;
+    width: 100%;
+  }
+
+  .school-group {
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .school-group-title {
+    margin-bottom: 12px;
+  }
+
+  .school-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .school-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    background: #fff;
+    border-radius: var(--r-md);
+    box-shadow: var(--sh-1);
+    color: var(--ink);
+    transition: box-shadow 0.16s var(--ease-out), transform 0.16s var(--ease-out);
+  }
+
+  .school-card:hover {
+    box-shadow: var(--sh-2);
+    transform: translateY(-1px);
+  }
+
+  .school-card-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--brand-50);
+    color: var(--brand);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+
+  .school-card-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .school-card-short {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .school-card-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (min-width: 768px) {
+    .schools-groups {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+    }
+    .school-group {
+      background: #fff;
+      border-radius: var(--r-md);
+      padding: 16px;
+      box-shadow: var(--sh-1);
+    }
+  }
+
+  @media (min-width: 1200px) {
+    .schools-groups {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+</style>

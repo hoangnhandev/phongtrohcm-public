@@ -1,0 +1,886 @@
+---
+import Icon from '@/components/Icon.astro';
+import {
+  BOOKING_TIME_SLOTS,
+  formatHotlineDisplay,
+  getVietnamBookingDateOptions,
+  TURNSTILE_TEST_SITE_KEY,
+} from '@/lib/booking';
+
+interface Props {
+  listingId: string;
+  listingTitle: string;
+  priceText: string;
+  wardLabel: string;
+  coverUrl: string;
+  hotline?: string;
+  turnstileSiteKey?: string;
+  appEnv?: string;
+}
+
+const {
+  listingId,
+  listingTitle,
+  priceText,
+  wardLabel,
+  coverUrl,
+  hotline,
+  turnstileSiteKey,
+  appEnv = 'local',
+} = Astro.props;
+
+const hotlineDisplay = formatHotlineDisplay(hotline);
+const hotlineDigits = (hotline ?? '0976701703').replace(/\D/g, '');
+const siteKey = turnstileSiteKey?.trim() || TURNSTILE_TEST_SITE_KEY;
+
+// Generate 5 upcoming dates in ICT (+07:00) for SSR initial render
+const dateOptions = getVietnamBookingDateOptions(Date.now(), 5);
+
+const defaultDate = dateOptions[1]!;
+const defaultTime = '10:00';
+const wardShort = wardLabel.replace(/^Phường\s+/i, 'P. ');
+const shortTitle =
+  listingTitle.length > 34 ? `${listingTitle.slice(0, 32).trim()}…` : listingTitle;
+---
+
+{/* Booking Sheet (04) */}
+<div
+  class="modal-root bk-root"
+  id="booking-root"
+  hidden
+  data-modal-root="booking"
+  data-listing-id={listingId}
+  data-listing-title={listingTitle}
+  data-ward-label={wardLabel}
+  data-hotline={hotlineDisplay}
+  data-turnstile-site-key={siteKey}
+  data-app-env={appEnv}
+>
+  <div class="scrim" data-modal-close="booking"></div>
+
+  {/* Form View (04-booking-sheet-mobile.png) */}
+  <form
+    id="booking-sheet"
+    class="sheet detail-sheet bk-sheet"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="booking-sheet-title"
+    tabindex="-1"
+    novalidate
+    data-booking-form
+  >
+    <div class="grab" aria-hidden="true"></div>
+    <div class="sh-head">
+      <button
+        type="button"
+        class="iconbtn"
+        aria-label="Đóng"
+        data-modal-close="booking"
+      >
+        <Icon name="x" />
+      </button>
+      <h2 id="booking-sheet-title">Đặt lịch xem phòng</h2>
+      <span></span>
+    </div>
+
+    <div class="sh-body bk-body">
+      <div class="row bk-summary">
+        <img
+          src={coverUrl}
+          alt=""
+          class="bk-thumb"
+          width="56"
+          height="56"
+          loading="lazy"
+        />
+        <div class="grow">
+          <div class="t-callout bk-title">{shortTitle}</div>
+          <div class="t-foot muted bk-sub">{priceText} · {wardShort}</div>
+        </div>
+      </div>
+
+      <div class="t-headline bk-sec-title">Chọn ngày</div>
+      <div class="bk-days" role="radiogroup" aria-label="Chọn ngày xem phòng">
+        {
+          dateOptions.map((d, idx) => (
+            <button
+              type="button"
+              class:list={['bk-day', { on: idx === 1 }]}
+              role="radio"
+              aria-checked={idx === 1 ? 'true' : 'false'}
+              data-bk-date={d.ymd}
+              data-bk-dmy={d.dmy}
+              data-bk-dmy-full={d.dmyFull}
+              data-bk-fullday={d.fullDay}
+              data-bk-today={d.isToday ? '1' : '0'}
+            >
+              <span class="t-cap bk-day-lbl">{d.shortLabel}</span>
+              <b class="num bk-day-num">{d.dmy}</b>
+            </button>
+          ))
+        }
+      </div>
+
+      <div class="row between bk-time-head">
+        <div class="t-headline" style="white-space: nowrap">Chọn giờ</div>
+        <span class="t-foot subtle">Dẫn xem khoảng 20 phút</span>
+      </div>
+      <div class="bk-times" role="radiogroup" aria-label="Chọn giờ xem phòng">
+        {
+          BOOKING_TIME_SLOTS.map((slot) => (
+            <button
+              type="button"
+              class:list={['num', 'bk-time', { on: slot === defaultTime }]}
+              role="radio"
+              aria-checked={slot === defaultTime ? 'true' : 'false'}
+              data-bk-time={slot}
+            >
+              {slot}
+            </button>
+          ))
+        }
+      </div>
+
+      <div class="bk-fields">
+        <div class="field">
+          <label for="bk-name">Tên của bạn</label>
+          <div class="input bk-input-wrap">
+            <input
+              id="bk-name"
+              name="tenant_name"
+              type="text"
+              autocomplete="name"
+              placeholder="Nguyễn Minh Anh"
+              maxlength="80"
+              required
+              data-bk-name
+             spellcheck="false"/>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="bk-phone">Số điện thoại (có Zalo)</label>
+          <div class="input bk-input-wrap" data-bk-phone-wrap>
+            <span class="subtle bk-prefix">+84</span>
+            <input
+              id="bk-phone"
+              name="phone"
+              type="tel"
+              inputmode="tel"
+              autocomplete="tel"
+              placeholder="90 123 4567"
+              maxlength="20"
+              required
+              data-bk-phone
+             spellcheck="false"/>
+          </div>
+        </div>
+      </div>
+
+      {/* Turnstile container (rendered when script available; test token used in local/staging) */}
+      <div class="bk-turnstile" data-bk-turnstile></div>
+
+      <div class="err bk-err" role="alert" hidden data-bk-error></div>
+
+      <div class="row t-foot muted bk-trust">
+        <Icon name="shield-check" size="sm" />
+        <span>
+          Miễn phí, không cần đặt cọc. Chủ nhà hoặc đối tác sẽ liên hệ bạn để xác nhận lịch và gửi vị trí chính xác qua Zalo.
+        </span>
+      </div>
+    </div>
+
+    <div class="sh-foot bk-foot">
+      <button type="submit" class="btn btn-primary btn-block" data-bk-submit>
+        Xác nhận lịch: {defaultTime}, {defaultDate.fullDay} {defaultDate.dmy}
+      </button>
+    </div>
+  </form>
+
+  {/* Success View (04b-booking-success-mobile.png) */}
+  <div
+    id="booking-success-sheet"
+    class="sheet detail-sheet bk-success-sheet"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="booking-success-title"
+    tabindex="-1"
+    hidden
+    data-booking-success
+  >
+    <div class="grab" aria-hidden="true"></div>
+    <div class="sh-head">
+      <span></span>
+      <span></span>
+      <button
+        type="button"
+        class="iconbtn"
+        aria-label="Đóng"
+        data-modal-close="booking"
+      >
+        <Icon name="x" />
+      </button>
+    </div>
+
+    <div class="sh-body bk-success-body">
+      <span class="bk-ok-circle" aria-hidden="true">
+        <Icon name="check" />
+      </span>
+      <h2 id="booking-success-title" class="t-title1 bk-ok-title">Đã đặt lịch xem</h2>
+      <p class="t-callout muted bk-ok-sub">
+        <span data-bk-ok-when>{defaultDate.fullDay} {defaultDate.dmyFull} lúc <b class="num" style="color: var(--ink)">{defaultTime}</b></span>
+        <br />
+        <span data-bk-ok-room class="bk-ok-room">{shortTitle}, {wardShort}</span>
+      </p>
+
+      <div class="group bk-ok-group">
+        <div class="li">
+          <span class="icotile"><Icon name="phone" size="sm" /></span>
+          <div class="grow t-callout">
+            Chủ nhà hoặc đối tác sẽ liên hệ bạn để xác nhận lịch xem phòng.
+          </div>
+        </div>
+        <div class="li">
+          <span class="icotile"><Icon name="map-pin" size="sm" /></span>
+          <div class="grow t-callout">
+            Vị trí chính xác gửi qua Zalo <b class="num" data-bk-ok-phone>+84 90 123 45xx</b>
+          </div>
+        </div>
+        <div class="li">
+          <span class="icotile"><Icon name="bell" size="sm" /></span>
+          <div class="grow t-callout">Nhắc lịch trước 1 giờ</div>
+        </div>
+      </div>
+
+      <div class="notice notice-warn bk-ok-warn">
+        <Icon name="alert-triangle" />
+        <div>
+          <b>Đừng chuyển cọc trước buổi xem.</b> Nếu ai đó nhắn đòi cọc giữ chỗ, hãy gọi{' '}
+          <a href={`tel:+84${hotlineDigits.replace(/^0/, '')}`} class="bk-hotline-link">{hotlineDisplay}</a>.
+        </div>
+      </div>
+    </div>
+
+    <div class="sh-foot bk-ok-foot">
+      <button type="button" class="btn btn-outline" data-bk-ics>
+        <Icon name="calendar" size="sm" />
+        Thêm vào lịch
+      </button>
+      <button type="button" class="btn btn-primary" data-modal-close="booking">
+        Xong
+      </button>
+    </div>
+  </div>
+</div>
+
+<style is:global>
+  .bk-root[hidden],
+  .bk-sheet[hidden],
+  .bk-success-sheet[hidden] {
+    display: none !important;
+  }
+
+  .bk-sheet {
+    height: 772px;
+    max-height: 92dvh;
+  }
+
+  .bk-body {
+    overflow-y: auto;
+    flex: 1 1 auto;
+  }
+
+  .bk-summary {
+    gap: 12px;
+    padding: 4px 0 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .bk-thumb {
+    width: 56px;
+    height: 56px;
+    border-radius: 12px;
+    object-fit: cover;
+    flex: none;
+  }
+
+  .bk-title {
+    font-weight: 600;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .bk-sec-title {
+    margin-top: 16px;
+  }
+
+  .bk-days {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .bk-day {
+    height: 60px;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: #fff;
+    color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    cursor: pointer;
+  }
+
+  .bk-day .bk-day-lbl {
+    color: var(--ink-3);
+  }
+
+  .bk-day .bk-day-num {
+    font-size: 15px;
+  }
+
+  .bk-day.on {
+    background: var(--brand);
+    color: #fff;
+    box-shadow: none;
+  }
+
+  .bk-day.on .bk-day-lbl {
+    color: var(--brand-100);
+  }
+
+  .bk-time-head {
+    margin-top: 20px;
+  }
+
+  .bk-times {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .bk-time {
+    height: 44px;
+    border-radius: 10px;
+    font-size: 15px;
+    font-weight: 500;
+    background: #fff;
+    color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    cursor: pointer;
+  }
+
+  .bk-time.on {
+    font-weight: 600;
+    background: var(--brand-50);
+    color: var(--brand);
+    box-shadow: inset 0 0 0 2px var(--brand);
+  }
+
+  .bk-time:disabled {
+    background: var(--canvas);
+    color: var(--ink-3);
+    box-shadow: none;
+    text-decoration: line-through;
+    cursor: not-allowed;
+  }
+
+  .bk-fields {
+    display: grid;
+    gap: 12px;
+    margin-top: 20px;
+  }
+
+  .bk-input-wrap:focus-within {
+    box-shadow: inset 0 0 0 2px var(--brand), 0 0 0 4px var(--brand-50);
+  }
+
+  .bk-input-wrap input {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    color: var(--ink);
+  }
+
+  .bk-input-wrap input::placeholder {
+    color: var(--ink-3);
+  }
+
+  .bk-prefix {
+    flex: none;
+    font-weight: 500;
+  }
+
+  .bk-turnstile:empty {
+    display: none;
+  }
+
+  .bk-turnstile {
+    margin-top: 12px;
+  }
+
+  .bk-err {
+    margin-top: 10px;
+  }
+
+  .bk-trust {
+    gap: 8px;
+    margin-top: 14px;
+    align-items: flex-start;
+  }
+
+  .bk-trust .ic {
+    flex: none;
+    margin-top: 2px;
+  }
+
+  .bk-foot {
+    margin-top: auto;
+  }
+
+  /* Success sheet (04b-booking-success-mobile.png) */
+  .bk-success-sheet {
+    height: 640px;
+    max-height: 92dvh;
+  }
+
+  .bk-success-body {
+    text-align: center;
+    padding-top: 0;
+    overflow-y: auto;
+    flex: 1 1 auto;
+  }
+
+  .bk-ok-circle {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: var(--ok-50);
+    color: var(--ok);
+    display: inline-grid;
+    place-items: center;
+  }
+
+  .bk-ok-circle .ic {
+    width: 32px;
+    height: 32px;
+  }
+
+  .bk-ok-title {
+    margin-top: 12px;
+  }
+
+  .bk-ok-sub {
+    margin-top: 4px;
+  }
+
+  .bk-ok-room {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bk-ok-group {
+    text-align: left;
+    margin-top: 16px;
+  }
+
+  .bk-ok-warn {
+    text-align: left;
+    margin-top: 12px;
+  }
+
+  .bk-hotline-link {
+    color: inherit;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .bk-ok-foot {
+    margin-top: auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  @media (min-width: 1024px) {
+    .bk-sheet,
+    .bk-success-sheet {
+      height: auto;
+      max-height: 90vh;
+      max-width: 460px;
+      left: 50%;
+      right: auto;
+      bottom: auto;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      border-radius: 20px;
+    }
+
+    .bk-sheet .sh-foot,
+    .bk-success-sheet .sh-foot {
+      padding-bottom: 16px;
+    }
+  }
+</style>
+
+<script>
+  import {
+    buildViewingIcs,
+    getVietnamBookingDateOptions,
+    isBookingSlotAvailable,
+  } from '@/lib/booking';
+
+  const root = document.getElementById('booking-root');
+  if (root) {
+    const form = root.querySelector<HTMLFormElement>('[data-booking-form]');
+    const successSheet = root.querySelector<HTMLElement>('[data-booking-success]');
+    const dayBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-bk-date]'));
+    const timeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-bk-time]'));
+    const nameInput = root.querySelector<HTMLInputElement>('[data-bk-name]');
+    const phoneInput = root.querySelector<HTMLInputElement>('[data-bk-phone]');
+    const phoneWrap = root.querySelector<HTMLElement>('[data-bk-phone-wrap]');
+    const errEl = root.querySelector<HTMLElement>('[data-bk-error]');
+    const submitBtn = root.querySelector<HTMLButtonElement>('[data-bk-submit]');
+    const icsBtn = root.querySelector<HTMLButtonElement>('[data-bk-ics]');
+
+    const okWhen = root.querySelector<HTMLElement>('[data-bk-ok-when]');
+    const okConfirm = root.querySelector<HTMLElement>('[data-bk-ok-confirm]');
+    const okPhone = root.querySelector<HTMLElement>('[data-bk-ok-phone]');
+
+    const listingId = root.dataset.listingId ?? '';
+    const listingTitle = root.dataset.listingTitle ?? '';
+    const wardLabel = root.dataset.wardLabel ?? '';
+    const hotline = root.dataset.hotline ?? '0976 701 703';
+    const appEnv = root.dataset.appEnv ?? 'local';
+
+    let selectedDate = dayBtns[1]?.dataset.bkDate ?? dayBtns[0]?.dataset.bkDate ?? '';
+    let selectedDmy = dayBtns[1]?.dataset.bkDmy ?? dayBtns[0]?.dataset.bkDmy ?? '';
+    let selectedDmyFull = dayBtns[1]?.dataset.bkDmyFull ?? dayBtns[0]?.dataset.bkDmyFull ?? '';
+    let selectedFullDay = dayBtns[1]?.dataset.bkFullday ?? dayBtns[0]?.dataset.bkFullday ?? '';
+    let selectedTime = '10:00';
+    let lastBookingSlot: { start: number; end: number } | null = null;
+    let lastOpener: HTMLElement | null = null;
+
+    function refreshDateOptions(nowMs = Date.now()) {
+      const freshDates = getVietnamBookingDateOptions(nowMs, dayBtns.length);
+      dayBtns.forEach((btn, idx) => {
+        const opt = freshDates[idx];
+        if (!opt) return;
+        btn.dataset.bkDate = opt.ymd;
+        btn.dataset.bkDmy = opt.dmy;
+        btn.dataset.bkDmyFull = opt.dmyFull;
+        btn.dataset.bkFullday = opt.fullDay;
+        btn.dataset.bkToday = opt.isToday ? '1' : '0';
+        const lblEl = btn.querySelector('.bk-day-lbl');
+        const numEl = btn.querySelector('.bk-day-num');
+        if (lblEl) lblEl.textContent = opt.shortLabel;
+        if (numEl) numEl.textContent = opt.dmy;
+      });
+      const matchingBtn = dayBtns.find((btn) => btn.dataset.bkDate === selectedDate);
+      const fallbackBtn = dayBtns[1] ?? dayBtns[0];
+      const targetBtn = matchingBtn ?? fallbackBtn;
+      if (targetBtn) {
+        selectDayButton(targetBtn);
+      }
+    }
+
+    function updateSubmitLabel() {
+      if (!submitBtn) return;
+      submitBtn.textContent = `Xác nhận lịch: ${selectedTime}, ${selectedFullDay} ${selectedDmy}`;
+    }
+
+    function showError(msg: string) {
+      if (!errEl) return;
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    }
+
+    function clearError() {
+      if (!errEl) return;
+      errEl.textContent = '';
+      errEl.hidden = true;
+      phoneWrap?.classList.remove('error');
+    }
+
+    function selectDayButton(btn: HTMLButtonElement) {
+      dayBtns.forEach((b) => {
+        b.classList.remove('on');
+        b.setAttribute('aria-checked', 'false');
+      });
+      btn.classList.add('on');
+      btn.setAttribute('aria-checked', 'true');
+      selectedDate = btn.dataset.bkDate ?? '';
+      selectedDmy = btn.dataset.bkDmy ?? '';
+      selectedDmyFull = btn.dataset.bkDmyFull ?? '';
+      selectedFullDay = btn.dataset.bkFullday ?? '';
+    }
+
+    function selectTimeButton(btn: HTMLButtonElement) {
+      timeBtns.forEach((b) => {
+        b.classList.remove('on');
+        b.setAttribute('aria-checked', 'false');
+      });
+      btn.classList.add('on');
+      btn.setAttribute('aria-checked', 'true');
+      selectedTime = btn.dataset.bkTime ?? '10:00';
+    }
+
+    function syncTimeSlotsForSelectedDate() {
+      const nowMs = Date.now();
+      let firstEnabled: HTMLButtonElement | null = null;
+      let currentStillEnabled = false;
+
+      timeBtns.forEach((btn) => {
+        const slot = btn.dataset.bkTime ?? '';
+        const available = isBookingSlotAvailable(selectedDate, slot, nowMs);
+        btn.disabled = !available;
+        btn.setAttribute('aria-disabled', available ? 'false' : 'true');
+        if (available) {
+          if (!firstEnabled) firstEnabled = btn;
+          if (slot === selectedTime) currentStillEnabled = true;
+        }
+      });
+
+      // If today has no remaining slots, disable today and switch to tomorrow
+      const todayBtn = dayBtns.find((b) => b.dataset.bkToday === '1');
+      if (todayBtn) {
+        const todayDate = todayBtn.dataset.bkDate ?? '';
+        const todayHasAny = timeBtns.some((b) =>
+          isBookingSlotAvailable(todayDate, b.dataset.bkTime ?? '', nowMs)
+        );
+        todayBtn.disabled = !todayHasAny;
+        todayBtn.setAttribute('aria-disabled', todayHasAny ? 'false' : 'true');
+
+        if (!todayHasAny && selectedDate === todayDate && dayBtns[1]) {
+          selectDayButton(dayBtns[1]);
+          syncTimeSlotsForSelectedDate();
+          return;
+        }
+      }
+
+      if (!currentStillEnabled && firstEnabled) {
+        selectTimeButton(firstEnabled);
+      }
+      updateSubmitLabel();
+    }
+
+    function openBooking(opener?: HTMLElement | null) {
+      lastOpener = opener ?? null;
+      clearError();
+      refreshDateOptions();
+      const defaultBtn = dayBtns[1] ?? dayBtns[0];
+      if (defaultBtn) selectDayButton(defaultBtn);
+      syncTimeSlotsForSelectedDate();
+      if (form) form.hidden = false;
+      if (successSheet) successSheet.hidden = true;
+      root!.hidden = false;
+      document.body.style.overflow = 'hidden';
+      form?.focus();
+    }
+
+    function closeBooking() {
+      root!.hidden = true;
+      document.body.style.overflow = '';
+      lastOpener?.focus();
+    }
+
+    document.querySelectorAll<HTMLElement>('[data-book-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => openBooking(btn));
+    });
+
+    root.querySelectorAll<HTMLElement>('[data-modal-close="booking"]').forEach((el) => {
+      el.addEventListener('click', closeBooking);
+    });
+
+    const FOCUSABLE_SELECTOR =
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+    document.addEventListener('keydown', (e) => {
+      if (root.hidden) return;
+      if (e.key === 'Escape') {
+        closeBooking();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const activeDialog = form && !form.hidden ? form : successSheet;
+        if (!activeDialog) return;
+        const focusable = Array.from(
+          activeDialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        ).filter((el) => el.offsetParent !== null);
+        if (focusable.length === 0) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === activeDialog)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    });
+
+    dayBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        selectDayButton(btn);
+        syncTimeSlotsForSelectedDate();
+      });
+    });
+
+    timeBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        selectTimeButton(btn);
+        updateSubmitLabel();
+      });
+    });
+
+    refreshDateOptions();
+    syncTimeSlotsForSelectedDate();
+
+    function getConfirmBeforeText(): string {
+      const ictNow = new Date(Date.now() + 7 * 60 * 60 * 1000 + 15 * 60 * 1000);
+      const hh = String(ictNow.getUTCHours()).padStart(2, '0');
+      const mm = String(ictNow.getUTCMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    }
+
+    function getTurnstileToken(): string {
+      const hiddenInput = root!.querySelector<HTMLInputElement>(
+        'input[name="cf-turnstile-response"]'
+      );
+      if (hiddenInput?.value) return hiddenInput.value;
+      if (appEnv !== 'production') return 'test-turnstile-token';
+      return '';
+    }
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearError();
+
+      const tenantName = nameInput?.value.trim() ?? '';
+      const phone = phoneInput?.value.trim() ?? '';
+
+      if (tenantName.length < 2) {
+        showError('Vui lòng nhập tên của bạn (ít nhất 2 ký tự).');
+        nameInput?.focus();
+        return;
+      }
+
+      if (!phone) {
+        showError('Vui lòng nhập số điện thoại có Zalo.');
+        phoneWrap?.classList.add('error');
+        phoneInput?.focus();
+        return;
+      }
+
+      const turnstileToken = getTurnstileToken();
+      if (!turnstileToken) {
+        showError('Vui lòng hoàn thành xác minh bảo mật.');
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Đang xác nhận…';
+      }
+
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const res = await fetch('/api/v1/leads/booking', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            listing_id: listingId,
+            tenant_name: tenantName,
+            phone,
+            date: selectedDate,
+            time: selectedTime,
+            turnstile_token: turnstileToken,
+            utm_source: params.get('utm_source') ?? undefined,
+            utm_medium: params.get('utm_medium') ?? undefined,
+            utm_campaign: params.get('utm_campaign') ?? undefined,
+            referrer_path: window.location.pathname,
+          }),
+        });
+
+        const data = (await res.json()) as {
+          ok?: boolean;
+          slot_start?: number;
+          slot_end?: number;
+          masked_phone?: string;
+          error?: { code?: string; message_vi?: string };
+        };
+
+        if (!res.ok || !data.ok) {
+          showError(data.error?.message_vi ?? 'Không thể đặt lịch lúc này. Vui lòng thử lại.');
+          if (data.error?.code === 'INVALID_PHONE' || data.error?.code === 'VALIDATION_ERROR') {
+            phoneWrap?.classList.add('error');
+          }
+          return;
+        }
+
+        lastBookingSlot =
+          data.slot_start && data.slot_end
+            ? { start: data.slot_start, end: data.slot_end }
+            : null;
+
+        if (okWhen) {
+          okWhen.innerHTML = `${selectedFullDay} ${selectedDmyFull} lúc <b class="num" style="color: var(--ink)">${selectedTime}</b>`;
+        }
+        if (okConfirm) {
+          okConfirm.textContent = getConfirmBeforeText();
+        }
+        if (okPhone && data.masked_phone) {
+          okPhone.textContent = data.masked_phone;
+        }
+
+        form.hidden = true;
+        if (successSheet) {
+          successSheet.hidden = false;
+          successSheet.focus();
+        }
+      } catch {
+        showError('Lỗi kết nối mạng. Vui lòng thử lại hoặc gọi 0976 701 703.');
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          updateSubmitLabel();
+        }
+      }
+    });
+
+    icsBtn?.addEventListener('click', () => {
+      if (!lastBookingSlot) return;
+      const ics = buildViewingIcs({
+        title: listingTitle,
+        location: `${wardLabel}, TP.HCM`,
+        slotStartUnix: lastBookingSlot.start,
+        slotEndUnix: lastBookingSlot.end,
+        hotlineDisplay: hotline,
+      });
+      const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `lich-xem-phong-${selectedDate}.ics`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+  }
+</script>

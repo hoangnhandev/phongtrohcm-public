@@ -1,0 +1,653 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import {
+  formatVnE164Display,
+  isZaloLoginEnabled,
+  normalizeVnPhoneToE164,
+  OTP_COOLDOWN_SEC,
+} from '@/lib/auth';
+import { formatHotlineDisplay } from '@/lib/booking';
+import { resolveAppEnv } from '@/lib/robots';
+import { sanitizeReturnTo } from '@/lib/return-to';
+import { isZaloRelayAvailable } from '@/server/auth';
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const firebaseApiKey = runtimeEnv?.FIREBASE_API_KEY ?? '';
+const firebaseProjectId = runtimeEnv?.FIREBASE_PROJECT_ID ?? '';
+const appEnv = resolveAppEnv(runtimeEnv?.APP_ENV, process.env.APP_ENV);
+const zaloEnabled =
+  isZaloLoginEnabled(runtimeEnv?.FEATURE_ZALO_LOGIN) &&
+  (await isZaloRelayAvailable({
+    relayUrl: runtimeEnv?.ZALO_RELAY_URL,
+    relaySecret: runtimeEnv?.ZALO_RELAY_SECRET,
+    appEnv,
+  }));
+const hotlineRaw = runtimeEnv?.HOTLINE ?? '0976701703';
+const hotlineDisplay = formatHotlineDisplay(hotlineRaw);
+const hotlineTel = `+84${hotlineRaw.replace(/\D/g, '').replace(/^0/, '')}`;
+const rawPhoneParam = Astro.url.searchParams.get('phone') ?? '+84912345678';
+const normalizedPhone = normalizeVnPhoneToE164(rawPhoneParam) ?? '+84912345678';
+const displayPhone = formatVnE164Display(normalizedPhone);
+const isMockZaloAvailable = appEnv !== 'production' && !runtimeEnv?.ZALO_APP_SECRET;
+const returnTo = sanitizeReturnTo(Astro.url.searchParams.get('return_to'));
+const zaloHref = isMockZaloAvailable
+  ? `/api/v1/auth/zalo/start?return_to=${encodeURIComponent(returnTo)}&mock=landlord_demo`
+  : `/api/v1/auth/zalo/start?return_to=${encodeURIComponent(returnTo)}`;
+---
+
+<BaseLayout
+  title="Nhập mã xác nhận · phongtrohcm.com"
+  description="Nhập mã OTP 6 số gửi qua SMS để hoàn tất đăng nhập chủ nhà trên phongtrohcm.com."
+  robots="noindex, nofollow"
+>
+  <div class="auth-shell">
+    <div class="auth-card">
+      <div class="navbar auth-navbar">
+        <a class="iconbtn" href="/chu-nha" aria-label="Quay lại">
+          <svg
+            class="ic"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="m15 18l-6-6l6-6"
+            />
+          </svg>
+        </a>
+        <span></span>
+        <span></span>
+      </div>
+
+      <div class="auth-body">
+        <span class="icotile otp-hero-ico">
+          <svg
+            class="ic ic-lg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <g
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+            >
+              <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
+              <path d="M12 18h.01" />
+            </g>
+          </svg>
+        </span>
+
+        <h1 class="t-title1 auth-title">Nhập mã xác nhận</h1>
+        <p class="t-callout muted auth-sub">
+          Mã 6 số đã gửi qua SMS tới <b
+            class="num otp-phone-display"
+            id="otp-phone-display"
+            data-phone-e164={normalizedPhone}>{displayPhone}</b
+          >. <a href="/chu-nha" class="otp-change-link">Đổi số</a>
+        </p>
+
+        <form
+          id="otp-form"
+          novalidate
+          data-cooldown={OTP_COOLDOWN_SEC}
+          data-firebase-api-key={firebaseApiKey}
+          data-firebase-project-id={firebaseProjectId}
+          data-return-to={returnTo}
+        >
+          <div id="otp-recaptcha-container" aria-hidden="true"></div>
+          <div class="otp-boxes" role="group" aria-label="Mã xác nhận 6 số">
+            {
+              [0, 1, 2, 3, 4, 5].map((idx) => (
+                <input
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  maxlength="1"
+                  autocomplete={idx === 0 ? 'one-time-code' : 'off'}
+                  aria-label={`Chữ số thứ ${idx + 1}`}
+                  class="otp-box num"
+                  data-otp-idx={idx}
+                 spellcheck="false"/>
+              ))
+            }
+          </div>
+
+          <p id="otp-error" class="auth-error t-foot" role="alert" hidden></p>
+
+          <p class="t-foot subtle otp-hint">
+            Mã có hiệu lực trong 5 phút. Điện thoại sẽ tự gợi ý mã từ tin nhắn.
+          </p>
+
+          <button
+            type="submit"
+            id="otp-submit-btn"
+            class="btn btn-primary btn-block otp-submit is-disabled"
+            aria-disabled="true"
+            disabled
+          >
+            Xác nhận
+          </button>
+        </form>
+
+        <div class="row otp-resend-row">
+          <span class="t-callout muted">Chưa nhận được mã?</span>
+          <span class="t-callout num otp-countdown" id="otp-countdown">Gửi lại sau 0:59</span>
+          <button type="button" id="otp-resend-btn" class="otp-resend-btn t-callout" hidden>
+            Gửi lại mã
+          </button>
+        </div>
+
+        <div class="group otp-support-group">
+          {
+            zaloEnabled && (
+              <a class="li" href={zaloHref}>
+                <svg
+                  class="ic ic-sm"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                    d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092a10 10 0 1 0-4.777-4.719"
+                  />
+                </svg>
+                <span class="grow t-callout">Đăng nhập bằng Zalo thay thế</span>
+                <svg
+                  class="ic ic-sm"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                    d="m9 18l6-6l-6-6"
+                  />
+                </svg>
+              </a>
+            )
+          }
+          <a class="li" href={`tel:${hotlineTel}`}>
+            <svg
+              class="ic ic-sm"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233a14 14 0 0 0 6.392 6.384"
+              />
+            </svg>
+            <span class="grow t-callout"
+              >Cần hỗ trợ? Gọi <b class="num">{hotlineDisplay}</b></span
+            >
+            <svg
+              class="ic ic-sm"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="m9 18l6-6l-6-6"
+              />
+            </svg>
+          </a>
+        </div>
+
+        <div class="notice notice-warn otp-warning">
+          <svg
+            class="ic"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1zm-8-5v4m0 4h.01"
+            />
+          </svg>
+          <div>Không chia sẻ mã này cho ai, kể cả người tự xưng là nhân viên phongtrohcm.com.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    import { sendLiveOtp, verifyLiveOtp } from '@/lib/firebase-client';
+    import { sanitizeReturnTo } from '@/lib/return-to';
+
+    const form = document.getElementById('otp-form') as HTMLFormElement | null;
+    const returnTo = sanitizeReturnTo(form?.dataset.returnTo);
+    const firebaseApiKey = form?.dataset.firebaseApiKey ?? '';
+    const firebaseProjectId = form?.dataset.firebaseProjectId ?? '';
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('[data-otp-idx]'));
+    const submitBtn = document.getElementById('otp-submit-btn') as HTMLButtonElement | null;
+    const errorEl = document.getElementById('otp-error');
+    const countdownEl = document.getElementById('otp-countdown');
+    const resendBtn = document.getElementById('otp-resend-btn') as HTMLButtonElement | null;
+    const phoneDisplayEl = document.getElementById('otp-phone-display');
+
+    interface StoredOtpState {
+      phone_e164: string;
+      sessionInfo: string;
+      sentAt: number;
+      cooldownSec: number;
+    }
+
+    function readOtpState(): StoredOtpState | null {
+      try {
+        const raw = window.sessionStorage.getItem('ptc_otp_state');
+        if (!raw) return null;
+        return JSON.parse(raw) as StoredOtpState;
+      } catch {
+        return null;
+      }
+    }
+
+    function showError(msg: string) {
+      if (!errorEl) return;
+      errorEl.textContent = msg;
+      errorEl.hidden = false;
+    }
+
+    function clearError() {
+      if (!errorEl) return;
+      errorEl.textContent = '';
+      errorEl.hidden = true;
+    }
+
+    function getCode(): string {
+      return boxes.map((b) => b.value.replace(/\D/g, '')).join('');
+    }
+
+    function syncSubmitState() {
+      const ready = getCode().length === 6;
+      if (!submitBtn) return;
+      submitBtn.disabled = !ready;
+      submitBtn.setAttribute('aria-disabled', String(!ready));
+      submitBtn.classList.toggle('is-disabled', !ready);
+    }
+
+    boxes.forEach((box, idx) => {
+      box.addEventListener('input', () => {
+        clearError();
+        const digits = box.value.replace(/\D/g, '');
+        if (digits.length > 1) {
+          // Handle paste or autofill into a single box
+          for (let i = 0; i < digits.length && idx + i < boxes.length; i++) {
+            boxes[idx + i]!.value = digits[i]!;
+          }
+          const nextIdx = Math.min(idx + digits.length, boxes.length - 1);
+          boxes[nextIdx]?.focus();
+        } else {
+          box.value = digits;
+          if (digits && idx < boxes.length - 1) {
+            boxes[idx + 1]?.focus();
+          }
+        }
+        syncSubmitState();
+      });
+
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Backspace' && !box.value && idx > 0) {
+          boxes[idx - 1]?.focus();
+        }
+      });
+
+      box.addEventListener('paste', (e) => {
+        const pasted = e.clipboardData?.getData('text')?.replace(/\D/g, '') ?? '';
+        if (!pasted) return;
+        e.preventDefault();
+        for (let i = 0; i < 6; i++) {
+          boxes[i]!.value = pasted[i] ?? '';
+        }
+        const focusIdx = Math.min(pasted.length, 5);
+        boxes[focusIdx]?.focus();
+        syncSubmitState();
+      });
+    });
+
+    // Cooldown timer
+    let remaining = Number(form?.dataset.cooldown ?? 60);
+    const saved = readOtpState();
+    if (saved) {
+      const elapsed = Math.floor((Date.now() - saved.sentAt) / 1000);
+      remaining = Math.max(0, (saved.cooldownSec || 60) - elapsed);
+    }
+
+    function formatTimer(sec: number): string {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${m}:${String(s).padStart(2, '0')}`;
+    }
+
+    function renderTimer() {
+      if (!countdownEl || !resendBtn) return;
+      if (remaining > 0) {
+        countdownEl.textContent = `Gửi lại sau ${formatTimer(remaining)}`;
+        countdownEl.hidden = false;
+        resendBtn.hidden = true;
+      } else {
+        countdownEl.hidden = true;
+        resendBtn.hidden = false;
+      }
+    }
+
+    renderTimer();
+    const timer = window.setInterval(() => {
+      if (remaining > 0) {
+        remaining -= 1;
+        renderTimer();
+      }
+    }, 1000);
+
+    window.addEventListener('beforeunload', () => window.clearInterval(timer));
+
+    resendBtn?.addEventListener('click', async () => {
+      clearError();
+      const phone = readOtpState()?.phone_e164 ?? phoneDisplayEl?.dataset.phoneE164 ?? '';
+      if (!phone) return;
+      resendBtn.disabled = true;
+      try {
+        const preRes = await fetch('/api/v1/auth/otp/precheck', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone, turnstileToken: 'local-dev-turnstile-ok' }),
+        });
+        const preData = (await preRes.json()) as {
+          cooldown_sec?: number;
+          error?: { message_vi?: string };
+        };
+        if (!preRes.ok) {
+          showError(preData.error?.message_vi ?? 'Vui lòng chờ trước khi gửi lại mã.');
+          return;
+        }
+        let newSessionInfo = '';
+        if (firebaseApiKey && firebaseProjectId) {
+          const liveRes = await sendLiveOtp({
+            apiKey: firebaseApiKey,
+            projectId: firebaseProjectId,
+            phone,
+            recaptchaContainerId: 'otp-recaptcha-container',
+          });
+          newSessionInfo = liveRes.sessionInfo;
+        } else {
+          const emuRes = await fetch('/api/v1/auth/emulator/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone }),
+          });
+          const emuData = (await emuRes.json()) as { sessionInfo?: string };
+          if (emuRes.ok && emuData.sessionInfo) {
+            newSessionInfo = emuData.sessionInfo;
+          }
+        }
+        if (newSessionInfo) {
+          remaining = preData.cooldown_sec ?? 60;
+          window.sessionStorage.setItem(
+            'ptc_otp_state',
+            JSON.stringify({
+              phone_e164: phone,
+              sessionInfo: newSessionInfo,
+              sentAt: Date.now(),
+              cooldownSec: remaining,
+            })
+          );
+          renderTimer();
+        }
+      } finally {
+        resendBtn.disabled = false;
+      }
+    });
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearError();
+      const code = getCode();
+      if (code.length !== 6) return;
+
+      const state = readOtpState();
+      if (!state?.sessionInfo) {
+        showError('Phiên OTP đã hết hạn. Vui lòng quay lại nhập số điện thoại.');
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Đang xác nhận...';
+      }
+
+      try {
+        let idToken = '';
+        if (firebaseApiKey && firebaseProjectId) {
+          const liveVerify = await verifyLiveOtp({
+            apiKey: firebaseApiKey,
+            sessionInfo: state.sessionInfo,
+            code,
+          });
+          idToken = liveVerify.idToken;
+        } else {
+          const verifyRes = await fetch('/api/v1/auth/emulator/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionInfo: state.sessionInfo, code }),
+          });
+          const verifyData = (await verifyRes.json()) as {
+            idToken?: string;
+            error?: { message_vi?: string };
+          };
+          if (!verifyRes.ok || !verifyData.idToken) {
+            showError(verifyData.error?.message_vi ?? 'Mã xác nhận không đúng.');
+            return;
+          }
+          idToken = verifyData.idToken;
+        }
+
+        const sessRes = await fetch('/api/v1/auth/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken, mode: 'login' }),
+        });
+        const sessData = (await sessRes.json()) as {
+          ok?: boolean;
+          error?: { message_vi?: string };
+        };
+        if (!sessRes.ok || !sessData.ok) {
+          showError(sessData.error?.message_vi ?? 'Không thể tạo phiên đăng nhập.');
+          return;
+        }
+
+        window.sessionStorage.removeItem('ptc_otp_state');
+        window.location.href = sanitizeReturnTo(returnTo);
+      } catch {
+        showError('Lỗi kết nối. Vui lòng thử lại.');
+      } finally {
+        if (submitBtn) {
+          submitBtn.textContent = 'Xác nhận';
+          syncSubmitState();
+        }
+      }
+    });
+  </script>
+</BaseLayout>
+
+<style>
+  .auth-shell {
+    min-height: 100vh;
+    background: #fff;
+  }
+
+  .auth-card {
+    background: #fff;
+    min-height: 100vh;
+  }
+
+  .auth-navbar {
+    background: #fff;
+    border: 0;
+  }
+
+  .auth-body {
+    padding: 8px 20px 32px;
+  }
+
+  .otp-hero-ico {
+    width: 56px;
+    height: 56px;
+    border-radius: 16px;
+  }
+
+  .auth-title {
+    margin-top: 16px;
+  }
+
+  .auth-sub {
+    margin-top: 6px;
+  }
+
+  .otp-phone-display {
+    color: var(--ink);
+  }
+
+  .otp-change-link {
+    color: var(--brand);
+    font-weight: 600;
+  }
+
+  .otp-boxes {
+    display: flex;
+    gap: 8px;
+    justify-content: space-between;
+    margin-top: 28px;
+  }
+
+  .otp-box {
+    width: 48px;
+    height: 56px;
+    border-radius: 12px;
+    border: 0;
+    text-align: center;
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--ink);
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    outline: none;
+    transition: box-shadow 0.15s var(--ease-out);
+  }
+
+  .otp-box:focus {
+    box-shadow:
+      inset 0 0 0 2px var(--brand),
+      0 0 0 4px var(--brand-50);
+  }
+
+  .auth-error {
+    color: var(--danger);
+    margin-top: 10px;
+  }
+
+  .otp-hint {
+    margin-top: 12px;
+  }
+
+  .otp-submit {
+    margin-top: 24px;
+    height: 52px;
+  }
+
+  .otp-resend-row {
+    justify-content: center;
+    gap: 6px;
+    margin-top: 12px;
+    min-height: 44px;
+  }
+
+  .otp-countdown {
+    color: var(--ink-3);
+  }
+
+  .otp-resend-btn {
+    color: var(--brand);
+    font-weight: 600;
+  }
+
+  .otp-support-group {
+    margin-top: 16px;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .otp-warning {
+    margin-top: 16px;
+  }
+
+  @media (min-width: 768px) {
+    .auth-shell {
+      background: var(--canvas);
+      display: grid;
+      place-items: center;
+      padding: 32px 16px;
+    }
+
+    .auth-card {
+      width: 100%;
+      max-width: 440px;
+      min-height: auto;
+      border-radius: 20px;
+      border: 1px solid var(--line);
+      box-shadow: var(--sh-1);
+      overflow: hidden;
+    }
+  }
+</style>

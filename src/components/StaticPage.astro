@@ -1,0 +1,120 @@
+---
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import TopBar from '@/components/ui/TopBar.astro';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  heading: string;
+  eyebrow?: string;
+  robots?: string;
+  ogType?: 'website' | 'article';
+  wideContent?: boolean;
+}
+
+const { title, description, heading, eyebrow, robots, ogType = 'website', wideContent = false } = Astro.props;
+---
+
+<BaseLayout title={title} description={description} hasTabBar={true} robots={robots} ogType={ogType}>
+  <div class="sp-mobile-chrome">
+    <TopBar />
+  </div>
+
+  <DesktopHeader />
+
+  <main class="sp-main">
+    <nav class="sp-crumb t-cap subtle" aria-label="Đường dẫn">
+      <a href="/">Trang chủ</a>
+      <span aria-hidden="true">/</span>
+      <span>{heading}</span>
+    </nav>
+
+    <header class="sp-hero">
+      {eyebrow && <span class="badge badge-owner">{eyebrow}</span>}
+      <h1 class="t-ltitle" style="margin-top: 8px">{heading}</h1>
+      <p class="t-body subtle" style="margin-top: 8px">{description}</p>
+    </header>
+
+    <article class:list={['sp-content', { 'sp-content-wide': wideContent }]}>
+      <slot />
+    </article>
+  </main>
+
+  <Footer />
+
+  <div class="sp-mobile-chrome">
+    <TabBar active="search" />
+  </div>
+</BaseLayout>
+
+<style>
+  .sp-main {
+    padding: 16px 16px 32px;
+    max-width: 1280px;
+    margin: 0 auto;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .sp-crumb {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sp-crumb a {
+    color: var(--brand);
+    font-weight: 500;
+  }
+  .sp-hero {
+    margin-top: 12px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+    max-width: 840px;
+  }
+  .sp-content {
+    margin-top: 20px;
+    display: grid;
+    gap: 16px;
+    max-width: 840px;
+  }
+  .sp-content.sp-content-wide {
+    max-width: 100%;
+  }
+  .sp-content :global(h2) {
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 6px;
+  }
+  .sp-content :global(p) {
+    font-size: 15px;
+    line-height: 23px;
+    color: var(--ink-2);
+  }
+  .sp-content :global(ul),
+  .sp-content :global(ol) {
+    padding-left: 20px;
+    display: grid;
+    gap: 8px;
+    font-size: 15px;
+    line-height: 22px;
+    color: var(--ink-2);
+  }
+  .sp-content :global(.sp-card) {
+    background: #fff;
+    border-radius: var(--r-md);
+    padding: 16px;
+    box-shadow: var(--sh-1);
+  }
+  @media (min-width: 1024px) {
+    .sp-mobile-chrome {
+      display: none;
+    }
+    .sp-main {
+      padding: 28px 32px 64px;
+    }
+  }
+</style>

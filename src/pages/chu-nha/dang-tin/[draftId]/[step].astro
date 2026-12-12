@@ -1,0 +1,3351 @@
+---
+import { createDb } from '@/db';
+import { eq } from 'drizzle-orm';
+import { formatHotlineDisplay } from '@/lib/booking';
+import { landlordProfiles as landlordProfilesTable } from '@/db/schema';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { hasKnownArea } from '@/lib/area';
+import { formatPhoneDisplay } from '@/lib/contact-routing';
+import { findNearbySchools, formatAreaOptionLabel, formatFullAddress } from '@/lib/geo-location';
+import {
+  AMENITY_OPTIONS,
+  computeMonthlyEstimateVnd,
+  ELEC_MODE_OPTIONS,
+  formatIsoDateToVn,
+  formatVndInput,
+  FURNITURE_OPTIONS,
+  parsePostStep,
+  POST_STEPS,
+  ROOM_TYPE_CHOICES,
+  WATER_MODE_OPTIONS,
+} from '@/lib/post-form';
+import { getSessionUser } from '@/server/auth';
+import { loadWardAreaOptions } from '@/server/geo-address';
+import { getLatestAdminNoteForListing } from '@/server/my-listings';
+import { listListingPhotos } from '@/server/photos';
+import { DraftError, getDraftById } from '@/server/post-drafts';
+import PhoneVerifySheet from '@/components/PhoneVerifySheet.astro';
+import { deriveMediaVariantKeys } from '@/lib/media';
+import {
+  isPhotoCapturedWithinDays,
+  PHOTO_MAX_COUNT,
+  PHOTO_MIN_COUNT,
+} from '@/lib/photo-pipeline';
+
+const { draftId, step: stepParam } = Astro.params;
+const step = parsePostStep(stepParam);
+
+if (!draftId) {
+  return Astro.redirect('/chu-nha/dang-tin');
+}
+if (!step) {
+  return Astro.redirect(`/chu-nha/dang-tin/${draftId}/1`);
+}
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const d1 = runtimeEnv?.DB;
+
+if (!d1) {
+  return new Response('Database unavailable', { status: 500 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+
+if (!user) {
+  const returnTo = encodeURIComponent(`${Astro.url.pathname}${Astro.url.search}`);
+  return Astro.redirect(`/chu-nha?return_to=${returnTo}`);
+}
+
+let draft = null;
+try {
+  draft = await getDraftById(db, draftId, user);
+} catch (err) {
+  if (err instanceof DraftError) {
+    return new Response(err.message_vi, { status: err.status });
+  }
+  throw err;
+}
+
+if (!draft) {
+  return new Response('Không tìm thấy tin nháp.', { status: 404 });
+}
+
+const currentStepMeta = POST_STEPS[step - 1]!;
+const prevHref = step === 1 ? '/tai-khoan' : `/chu-nha/dang-tin/${draft.id}/${step - 1}`;
+
+const activeFurniture =
+  FURNITURE_OPTIONS.find((f) => f.value === draft.furniture) ?? FURNITURE_OPTIONS[1];
+const amenitySet = new Set(draft.amenities);
+const formattedDateVn = formatIsoDateToVn(draft.available_from);
+const adminNote = await getLatestAdminNoteForListing(db, draft.id, draft.status);
+
+const geoOptions = step === 2 || step === 5 ? await loadWardAreaOptions(db) : null;
+const initialPhotos = step === 4 || step === 5 ? await listListingPhotos(db, draft.id) : [];
+const initialRecentEnough =
+  initialPhotos.length >= PHOTO_MIN_COUNT &&
+  initialPhotos.filter((p) => isPhotoCapturedWithinDays(p.captured_at)).length >=
+    Math.ceil(initialPhotos.length / 2);
+const initialAddressValue = formatFullAddress(draft.house_number, draft.street);
+
+// Contact that will be shown publicly on the listing (D15): the landlord's own
+// VERIFIED phone for self listings; hotline for partner listings. A self draft
+// without a verified phone shows no number at all (never the hotline) — after
+// inline verification the row is filled client-side.
+const [landlordProfileRow] = step === 5
+  ? await db
+      .select({
+        public_name: landlordProfilesTable.public_name,
+        call_phone: landlordProfilesTable.call_phone,
+      })
+      .from(landlordProfilesTable)
+      .where(eq(landlordProfilesTable.user_id, user.id))
+      .limit(1)
+  : [];
+const phoneVerified = Boolean(user.phone_verified_at);
+const isPartnerDraft = draft.owner_kind === 'partner';
+const reviewContactPhone = isPartnerDraft
+  ? null
+  : phoneVerified
+    ? (landlordProfileRow?.call_phone ?? user.phone_e164 ?? null)
+    : null;
+const reviewContactName =
+  landlordProfileRow?.public_name?.trim() || user.display_name?.trim() || 'Chủ nhà';
+const hotlineRaw = runtimeEnv?.HOTLINE ?? '0976701703';
+const reviewContactDisplay = isPartnerDraft
+  ? formatHotlineDisplay(hotlineRaw)
+  : reviewContactPhone
+    ? formatPhoneDisplay(reviewContactPhone)
+    : null;
+const initialNearbySchools = geoOptions
+  ? findNearbySchools(draft.lat, draft.lng, geoOptions.schools, 3)
+  : [];
+
+const initialElecMode =
+  draft.costs?.elec_mode === 'included' ? 'fixed' : (draft.costs?.elec_mode ?? 'per_kwh');
+const initialElecPrice =
+  draft.costs?.elec_mode === 'included' ? 0 : (draft.costs?.elec_price ?? null);
+const initialWaterMode =
+  draft.costs?.water_mode === 'included' ? 'fixed' : (draft.costs?.water_mode ?? 'per_person');
+const initialWaterPrice =
+  draft.costs?.water_mode === 'included' ? 0 : (draft.costs?.water_price ?? null);
+const initialParkingMode = draft.costs?.parking_mode ?? 'unknown';
+const initialParkingPrice = initialParkingMode === 'paid' ? (draft.costs?.parking_price ?? null) : null;
+const initialWifiMode = draft.costs?.wifi_mode ?? 'unknown';
+const initialWifiPrice = initialWifiMode === 'paid' ? (draft.costs?.wifi_price ?? null) : null;
+const initialTrashMode = draft.costs?.trash_mode ?? 'unknown';
+const initialTrashPrice = initialTrashMode === 'paid' ? (draft.costs?.trash_price ?? null) : null;
+const initialServiceMode = draft.costs?.service_mode ?? 'unknown';
+const initialServicePrice = initialServiceMode === 'paid' ? (draft.costs?.service_price ?? null) : null;
+const initialOtherFees = draft.costs?.other_fees ?? [];
+const initialElecSuffix =
+  ELEC_MODE_OPTIONS.find((m) => m.value === initialElecMode)?.suffix ?? 'đ/kWh';
+const initialWaterSuffix =
+  WATER_MODE_OPTIONS.find((m) => m.value === initialWaterMode)?.suffix ?? 'đ/người/tháng';
+const initialEstimateVnd = computeMonthlyEstimateVnd({
+  price_month: draft.price_month,
+  elec_mode: initialElecMode,
+  elec_price: initialElecPrice,
+  water_mode: initialWaterMode,
+  water_price: initialWaterPrice,
+  parking_mode: initialParkingMode,
+  parking_price: initialParkingPrice,
+  wifi_mode: initialWifiMode,
+  wifi_price: initialWifiPrice,
+  trash_mode: initialTrashMode,
+  trash_price: initialTrashPrice,
+  service_mode: initialServiceMode,
+  service_price: initialServicePrice,
+  other_fees: initialOtherFees,
+});
+
+// Step 5 review & preview helpers
+const reviewCoverPhoto =
+  initialPhotos.find((p) => p.is_cover) ?? initialPhotos[0] ?? null;
+const reviewCoverUrl = reviewCoverPhoto
+  ? `/media/${deriveMediaVariantKeys(reviewCoverPhoto.r2_key_base).w960}`
+  : null;
+const reviewPriceMillions =
+  draft.price_month && draft.price_month > 0
+    ? `${(draft.price_month / 1_000_000).toLocaleString('vi-VN', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 1,
+      })} triệu`
+    : 'Chưa nhập giá';
+const reviewRoomTypeLabel =
+  ROOM_TYPE_CHOICES.find((c) => c.id === draft.room_type)?.label ?? 'Phòng trọ';
+const reviewAreaObj = geoOptions?.areas.find((a) => a.id === draft.area_id) ?? null;
+const reviewWardObj = geoOptions?.wards.find((w) => w.id === draft.ward_id) ?? null;
+const reviewLocationLabel = [reviewWardObj?.name, reviewAreaObj?.name]
+  .filter(Boolean)
+  .join(', ');
+const reviewNearestSchool = initialNearbySchools[0] ?? null;
+
+function formatShortCost(vnd: number | null | undefined, included: boolean, suffix = ''): string {
+  if (included || vnd === 0) return 'miễn phí';
+  if (vnd == null) return 'chưa nhập';
+  if (vnd >= 1000 && vnd % 1000 === 0 && !suffix.includes('kWh')) {
+    return `${Math.round(vnd / 1000)}k${suffix}`;
+  }
+  return `${vnd.toLocaleString('vi-VN')}đ${suffix}`;
+}
+
+const reviewElecText =
+  initialElecMode === 'per_kwh'
+    ? formatShortCost(initialElecPrice, false, '/kWh')
+    : initialElecMode === 'state'
+      ? 'giá nhà nước'
+      : formatShortCost(initialElecPrice, initialElecPrice === 0, '/tháng');
+const reviewWaterText =
+  initialWaterMode === 'per_person'
+    ? formatShortCost(initialWaterPrice, false, '/người')
+    : initialWaterMode === 'per_m3'
+      ? formatShortCost(initialWaterPrice, false, '/m³')
+      : formatShortCost(initialWaterPrice, initialWaterPrice === 0, '/tháng');
+const reviewParkingText =
+  initialParkingMode === 'free'
+    ? 'Miễn phí'
+    : initialParkingMode === 'included_rent'
+      ? 'Đã gồm trong tiền phòng'
+      : initialParkingMode === 'included_service'
+        ? 'Đã gồm trong phí dịch vụ'
+        : initialParkingMode === 'paid' && initialParkingPrice
+          ? `${formatVndInput(initialParkingPrice)}đ/xe`
+          : 'Hỏi chủ nhà';
+const reviewWifiText =
+  initialWifiMode === 'free'
+    ? 'Miễn phí'
+    : initialWifiMode === 'included_rent'
+      ? 'Đã gồm trong tiền phòng'
+      : initialWifiMode === 'included_service'
+        ? 'Đã gồm trong phí dịch vụ'
+        : initialWifiMode === 'paid' && initialWifiPrice
+          ? `${formatVndInput(initialWifiPrice)}đ/tháng`
+          : 'Hỏi chủ nhà';
+const reviewTrashText =
+  initialTrashMode === 'free'
+    ? 'Miễn phí'
+    : initialTrashMode === 'included_rent'
+      ? 'Đã gồm trong tiền phòng'
+      : initialTrashMode === 'included_service'
+        ? 'Đã gồm trong phí dịch vụ'
+        : initialTrashMode === 'paid' && initialTrashPrice
+          ? `${formatVndInput(initialTrashPrice)}đ/tháng`
+          : 'Hỏi chủ nhà';
+
+const step1Complete = Boolean(draft.title && draft.title.trim().length >= 10 && draft.area_m2);
+const step2Complete = Boolean(draft.area_id && draft.ward_id && draft.street?.trim());
+const step3Complete = Boolean(draft.price_month && draft.price_month > 0 && draft.costs);
+const step4Complete = initialPhotos.length >= PHOTO_MIN_COUNT;
+
+const isAlreadyPending = draft.status === 'pending';
+---
+
+<BaseLayout
+  title={`Đăng phòng: ${currentStepMeta.label.toLowerCase()} · phongtrohcm.com`}
+  description="Đăng phòng trọ miễn phí trên phongtrohcm.com."
+  robots="noindex, nofollow"
+>
+  <div class="post-shell">
+    <div class="page post-page" data-draft-id={draft.id} data-step={step}>
+      <div class="navbar">
+        <a class="iconbtn" href={prevHref} aria-label="Quay lại">
+          <svg
+            class="ic"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="m15 18l-6-6l6-6"
+            />
+          </svg>
+        </a>
+        <h1>Đăng phòng</h1>
+        <a class="iconbtn" href="/tai-khoan" aria-label="Đóng">
+          <svg
+            class="ic"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="M18 6L6 18M6 6l12 12"
+            />
+          </svg>
+        </a>
+      </div>
+
+      <div class="post-progress">
+        <div class="post-progress-bars" aria-hidden="true">
+          {
+            POST_STEPS.map((s) => (
+              <span class:list={['post-progress-seg', s.step <= step && 'on']} />
+            ))
+          }
+        </div>
+        <div class="row between t-foot post-progress-meta">
+          <b>Bước {step}/5 · {currentStepMeta.label}</b>
+          <span class="subtle" id="post-autosave-status" aria-live="polite">Tự lưu nháp</span>
+        </div>
+      </div>
+
+      {
+        draft.status === 'active' && (
+          <div class="notice notice-warn" role="status" style="margin-bottom: 16px;">
+            Sửa tin đang hiển thị sẽ đưa tin về bản nháp và cần gửi duyệt lại.
+          </div>
+        )
+      }
+      {
+        adminNote && (
+          <div class="notice notice-warn" role="status" style="margin-bottom: 16px;">
+            <strong>
+              {adminNote.kind === 'rejected'
+                ? 'Tin bị từ chối: '
+                : 'Quản trị viên yêu cầu sửa: '}
+            </strong>
+            {adminNote.note}
+          </div>
+        )
+      }
+
+      {
+        step === 1 ? (
+          <form id="post-step1-form" novalidate>
+            <div class="post-intro">
+              <h2 class="t-title1">Phòng của anh chị thế nào?</h2>
+              <p class="t-callout muted post-intro-sub">
+                Thông tin đúng giúp người thuê hợp nhu cầu tìm thấy phòng.
+              </p>
+            </div>
+
+            <div class="post-fields">
+              <div class="field" data-field="room_type">
+                <span class="lbl">
+                  Loại phòng<span class="req">*</span>
+                </span>
+                <div class="chips post-chips" role="radiogroup" aria-label="Loại phòng">
+                  {ROOM_TYPE_CHOICES.map((choice) => {
+                    const isSelected = draft.room_type === choice.id;
+                    return (
+                      <button
+                        type="button"
+                        class:list={['chip', isSelected && 'on']}
+                        data-room-type={choice.id}
+                        aria-pressed={isSelected ? 'true' : 'false'}
+                      >
+                        <svg
+                          class="ic ic-sm post-chip-check"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2.6"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            stroke-width="2"
+                            d="M20 6L9 17l-5-5"
+                          />
+                        </svg>
+                        <span>{choice.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p class="post-error" data-error-for="room_type" role="alert" hidden />
+              </div>
+
+              <div class="field" data-field="title">
+                <label for="post-title">
+                  Tiêu đề<span class="req">*</span>
+                </label>
+                <div class="input post-textarea-wrap post-title-wrap" id="post-title-wrap">
+                  <textarea
+                    id="post-title"
+                    name="title"
+                    rows="2"
+                    maxlength="70"
+                    class="post-native-textarea"
+                    placeholder="VD: Phòng gác lửng 22 m², cửa sổ thoáng, gần Hutech"
+                    required
+                   spellcheck="false">{draft.title}</textarea>
+                </div>
+                <p class="help row between">
+                  <span>Nêu điểm nổi bật. Không ghi “chính chủ” hay số điện thoại.</span>
+                  <span class="num" id="post-title-count">
+                    {draft.title.length}/70
+                  </span>
+                </p>
+                <p class="post-error" data-error-for="title" role="alert" hidden />
+              </div>
+
+              <div class="post-grid-2">
+                <div class="field" data-field="area_m2">
+                  <label for="post-area">
+                    Diện tích<span class="req">*</span>
+                  </label>
+                  <div class="input post-input-wrap" id="post-area-wrap">
+                    <input
+                      id="post-area"
+                      name="area_m2"
+                      type="number"
+                      inputmode="decimal"
+                      min="5"
+                      max="500"
+                      step="0.5"
+                      class="post-native-input num"
+                      value={draft.area_m2 > 0 ? String(draft.area_m2) : ''}
+                      placeholder="22"
+                      spellcheck="false"
+                      required
+                    />
+                    <span class="suffix">m²</span>
+                  </div>
+                  <p class="post-error" data-error-for="area_m2" role="alert" hidden />
+                </div>
+
+                <div class="field" data-field="max_occupants">
+                  <label for="post-occupants">
+                    Ở tối đa<span class="req">*</span>
+                  </label>
+                  <div class="input post-input-wrap" id="post-occupants-wrap">
+                    <input
+                      id="post-occupants"
+                      name="max_occupants"
+                      type="number"
+                      inputmode="numeric"
+                      min="1"
+                      max="20"
+                      step="1"
+                      class="post-native-input num"
+                      value={String(draft.max_occupants)}
+                      placeholder="2"
+                      required
+                     spellcheck="false"/>
+                    <span class="suffix">người</span>
+                  </div>
+                  <p class="post-error" data-error-for="max_occupants" role="alert" hidden />
+                </div>
+              </div>
+
+              <div class="field" data-field="furniture">
+                <span class="lbl">
+                  Nội thất<span class="req">*</span>
+                </span>
+                <div class="seg" role="radiogroup" aria-label="Nội thất">
+                  {FURNITURE_OPTIONS.map((opt) => {
+                    const isOn = draft.furniture === opt.value;
+                    return (
+                      <button
+                        type="button"
+                        class:list={[isOn && 'on']}
+                        data-furniture={opt.value}
+                        data-help={opt.help}
+                        aria-pressed={isOn ? 'true' : 'false'}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p class="help" id="post-furniture-help">
+                  {activeFurniture.help}
+                </p>
+                <p class="post-error" data-error-for="furniture" role="alert" hidden />
+              </div>
+
+              <div class="field" data-field="amenities">
+                <span class="lbl">
+                  Tiện nghi <span class="subtle post-lbl-opt">(chọn tất cả cái có)</span>
+                </span>
+                <div class="chips post-chips" role="group" aria-label="Tiện nghi">
+                  {AMENITY_OPTIONS.map((amenity) => {
+                    const isOn = amenitySet.has(amenity.code);
+                    return (
+                      <button
+                        type="button"
+                        class:list={['chip', isOn && 'on']}
+                        data-amenity={amenity.code}
+                        aria-pressed={isOn ? 'true' : 'false'}
+                      >
+                        <svg
+                          class="ic ic-sm post-chip-check"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2.6"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            stroke-width="2"
+                            d="M20 6L9 17l-5-5"
+                          />
+                        </svg>
+                        <span>{amenity.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div class="field" data-field="description">
+                <label for="post-desc">
+                  Mô tả thêm <span class="subtle post-lbl-opt">(không bắt buộc)</span>
+                </label>
+                <div class="input post-textarea-wrap post-desc-wrap" id="post-desc-wrap">
+                  <textarea
+                    id="post-desc"
+                    name="description"
+                    rows="4"
+                    maxlength="2000"
+                    class="post-native-textarea"
+                    placeholder="Giờ giấc, nội quy, ai phù hợp với phòng…"
+                   spellcheck="false">{draft.description}</textarea>
+                </div>
+                <p class="post-error" data-error-for="description" role="alert" hidden />
+              </div>
+
+              <div class="field" data-field="available_from">
+                <label for="post-available-from">
+                  Còn trống từ<span class="req">*</span>
+                </label>
+                <div class="input post-date-wrap" id="post-date-wrap">
+                  <svg
+                    class="ic ic-sm"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <g
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                    >
+                      <path d="M8 2v4m8-4v4" />
+                      <rect width="18" height="18" x="3" y="4" rx="2" />
+                      <path d="M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01" />
+                    </g>
+                  </svg>
+                  <span class="num post-date-display" id="post-date-display">
+                    {formattedDateVn}
+                  </span>
+                  <input
+                    id="post-available-from"
+                    name="available_from"
+                    type="date"
+                    class="post-native-date"
+                    value={draft.available_from}
+                    required
+                  />
+                  <span class="suffix" aria-hidden="true">
+                    <svg
+                      class="ic ic-sm"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="2"
+                        d="m6 9l6 6l6-6"
+                      />
+                    </svg>
+                  </span>
+                </div>
+                <p class="post-error" data-error-for="available_from" role="alert" hidden />
+              </div>
+
+              <p id="post-form-error" class="post-error post-form-error" role="alert" hidden />
+            </div>
+
+            <div class="actionbar post-actionbar">
+              <a class="btn btn-outline" href={prevHref}>
+                Quay lại
+              </a>
+              <button type="submit" id="post-next-btn" class="btn btn-primary">
+                Tiếp tục
+              </button>
+            </div>
+          </form>
+        ) : step === 2 && geoOptions ? (
+          <form
+            id="post-step2-form"
+            novalidate
+            data-lat={String(draft.lat)}
+            data-lng={String(draft.lng)}
+            data-house-number={draft.house_number ?? ''}
+            data-street={draft.street}
+            data-schools={JSON.stringify(geoOptions.schools)}
+            data-wards={JSON.stringify(geoOptions.wards)}
+          >
+            <div class="post-intro">
+              <h2 class="t-title1">Phòng ở đâu?</h2>
+              <p class="t-callout muted post-intro-sub">
+                Dùng tên phường mới. Người tìm theo quận cũ vẫn thấy phòng.
+              </p>
+            </div>
+
+            <div class="post-fields">
+              <div class="field" data-field="street">
+                <label for="post-address">
+                  Địa chỉ<span class="req">*</span>
+                </label>
+                <div class="input post-input-wrap" id="post-address-wrap">
+                  <svg
+                    class="ic ic-sm"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <g
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                    >
+                      <path d="m21 21l-4.34-4.34" />
+                      <circle cx="11" cy="11" r="8" />
+                    </g>
+                  </svg>
+                  <input
+                    id="post-address"
+                    name="address"
+                    type="text"
+                    autocomplete="off"
+                    class="post-native-input"
+                    value={initialAddressValue}
+                    placeholder="VD: 51 Ung Văn Khiêm"
+                    required
+                   spellcheck="false"/>
+                </div>
+                <div
+                  id="post-address-suggest"
+                  class="group post-addr-suggest"
+                  role="listbox"
+                  aria-label="Gợi ý địa chỉ"
+                  hidden
+                />
+                <p class="post-error" data-error-for="street" role="alert" hidden />
+              </div>
+
+              <div class="post-grid-2">
+                <div class="field" data-field="ward_id">
+                  <label for="post-ward-id">
+                    Phường mới<span class="req">*</span>
+                  </label>
+                  <div class="input post-input-wrap post-select-wrap">
+                    <select id="post-ward-id" name="ward_id" class="post-native-select" required>
+                      {geoOptions.wards.map((w) => (
+                        <option value={w.id} selected={w.id === draft.ward_id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                    <span class="suffix" aria-hidden="true">▾</span>
+                  </div>
+                  <p class="post-error" data-error-for="ward_id" role="alert" hidden />
+                </div>
+
+                <div class="field" data-field="area_id">
+                  <label for="post-area-id">Quận / Huyện</label>
+                  <div class="input post-input-wrap post-select-wrap">
+                    <select id="post-area-id" name="area_id" class="post-native-select">
+                      {geoOptions.areas.map((a) => (
+                        <option value={a.id} selected={a.id === draft.area_id}>
+                          {formatAreaOptionLabel(a.name)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p class="post-error" data-error-for="area_id" role="alert" hidden />
+                </div>
+              </div>
+
+              <div data-field="lat">
+                <span class="post-map-label">
+                  Ghim đúng vị trí<span class="req">*</span>
+                </span>
+                <div
+                  id="post-pin-map"
+                  class="map post-pin-map"
+                  role="application"
+                  aria-label="Bản đồ chọn vị trí phòng. Kéo bản đồ để chỉnh ghim."
+                  tabindex="0"
+                >
+                  <svg
+                    id="post-pin-svg"
+                    class="base"
+                    viewBox="0 0 358 200"
+                    preserveAspectRatio="xMidYMid slice"
+                    aria-hidden="true"
+                  >
+                    <g id="post-pin-pan" transform="translate(0 0)">
+                      <rect x="-120" y="-120" width="600" height="440" fill="#EBEFEC" />
+                      <path
+                        d="M279.24 -10 C 250.6 40.0, 350.84 70.0, 307.88 110.0 S 257.76 170.0, 340.1 210"
+                        fill="none"
+                        stroke="#BFD9E3"
+                        stroke-width="46"
+                      />
+                      <rect x="28.64" y="124" width="78.76" height="24" rx="10" fill="#D5E6D3" />
+                      <g stroke="#FFFFFF" stroke-width="14" fill="none" stroke-linecap="round">
+                        <path d="M-10 60 L368 44" />
+                        <path d="M150.36 -10 L128.88 210" />
+                        <path d="M-10 156 L250.6 140" />
+                      </g>
+                      <g stroke="#F7E3B9" stroke-width="7" fill="none" stroke-linecap="round">
+                        <path d="M-10 60 L368 44" />
+                      </g>
+                      <g stroke="#FFFFFF" stroke-width="6" fill="none" stroke-linecap="round">
+                        <path d="M42.96 -10 L64.44 210" />
+                        <path d="M-10 100 L268.5 92" />
+                        <path d="M221.96 -10 L207.64 144" />
+                        <path d="M64.44 24 L214.8 20" />
+                      </g>
+                      <g stroke="#FFFFFF" stroke-width="3" fill="none">
+                        <path d="M78.76 72 L143.2 70" />
+                        <path d="M161.1 112 L214.8 120" />
+                        <path d="M71.6 172 L107.4 196" />
+                        <path d="M168.26 76 L186.16 94" />
+                        <path d="M17.9 84 L50.12 80" />
+                      </g>
+                      <text
+                        x="157.52"
+                        y="43"
+                        font-family="Be Vietnam Pro, sans-serif"
+                        font-size="11"
+                        fill="#7A8A90"
+                        transform="rotate(-3 157.52 43)"
+                      >
+                        Điện Biên Phủ
+                      </text>
+                      <text
+                        x="136.04"
+                        y="120"
+                        font-family="Be Vietnam Pro, sans-serif"
+                        font-size="11"
+                        fill="#7A8A90"
+                        transform="rotate(-86 136.04 120)"
+                      >
+                        Xô Viết Nghệ Tĩnh
+                      </text>
+                      <text
+                        x="293.56"
+                        y="84"
+                        font-family="Be Vietnam Pro, sans-serif"
+                        font-size="11"
+                        fill="#6F9AAA"
+                        font-style="italic"
+                      >
+                        Sông Sài Gòn
+                      </text>
+                    </g>
+                  </svg>
+                  <div class="post-pin-marker" aria-hidden="true">
+                    <img
+                      src="/brand/logo-icon.svg"
+                      alt=""
+                      class="post-pin-logo"
+                      width="40"
+                      height="40"
+                    />
+                  </div>
+                  <span class="badge post-pin-hint">
+                    <svg
+                      class="ic ic-sm"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <g
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="2"
+                      >
+                        <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2m0 4V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2m0 4.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
+                        <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+                      </g>
+                    </svg>
+                    Kéo bản đồ để chỉnh ghim
+                  </span>
+                </div>
+                <p
+                  id="post-geo-mismatch-note"
+                  class="post-geo-warn"
+                  role="status"
+                  hidden={!draft.geo_mismatch}
+                >
+                  Vị trí ghim đang cách xa tâm phường đã chọn. Anh chị vui lòng kiểm tra lại phường hoặc ghim bản đồ.
+                </p>
+                <p class="post-error" data-error-for="lat" role="alert" hidden />
+              </div>
+
+              <div class="group">
+                <div class="li post-hide-house-row">
+                  <span class="icotile" aria-hidden="true">
+                    <svg
+                      class="ic ic-sm"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <g
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="2"
+                      >
+                        <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575a1 1 0 0 1 0 .696a10.8 10.8 0 0 1-1.444 2.49m-6.41-.679a3 3 0 0 1-4.242-4.242" />
+                        <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151a1 1 0 0 1 0-.696a10.75 10.75 0 0 1 4.446-5.143M2 2l20 20" />
+                      </g>
+                    </svg>
+                  </span>
+                  <div class="grow">
+                    <div class="t-callout post-hide-title">Ẩn số nhà trên tin</div>
+                    <div class="t-foot subtle">
+                      Chỉ gửi địa chỉ đầy đủ khi khách đã đặt lịch xem
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    id="post-hide-house"
+                    class:list={['switch', draft.hide_house_number && 'on']}
+                    role="switch"
+                    aria-checked={draft.hide_house_number ? 'true' : 'false'}
+                    aria-label="Ẩn số nhà trên tin"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div class="t-headline">Trường gần phòng (tự tính)</div>
+                <div id="post-nearby-schools" class="group post-nearby-schools">
+                  {initialNearbySchools.map((school) => (
+                    <div class="li">
+                      <span class="icotile post-school-ico" aria-hidden="true">
+                        <svg
+                          class="ic ic-sm"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <g
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            stroke-width="2"
+                          >
+                            <path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0zM22 10v6" />
+                            <path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5" />
+                          </g>
+                        </svg>
+                      </span>
+                      <span class="grow t-callout">{school.short_name}</span>
+                      <b class="num t-callout">{school.distance_label}</b>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <p id="post-step2-error" class="post-error post-form-error" role="alert" hidden />
+            </div>
+
+            <div class="actionbar post-actionbar">
+              <a class="btn btn-outline" href={prevHref}>
+                Quay lại
+              </a>
+              <button type="submit" id="post-step2-next-btn" class="btn btn-primary">
+                Tiếp tục
+              </button>
+            </div>
+          </form>
+        ) : step === 3 ? (
+          <form
+            id="post-step3-form"
+            novalidate
+            data-other-fees={JSON.stringify(initialOtherFees)}
+          >
+            <div class="post-intro">
+              <h2 class="t-title1">Chi phí hằng tháng</h2>
+              <p class="t-callout muted post-intro-sub">
+                Người thuê thấy đủ các khoản này trên tin. Chọn đúng trạng thái cho từng khoản.
+              </p>
+            </div>
+
+            <div class="post-fields">
+              <div class="field">
+                <label for="post-price-month">
+                  Tiền phòng<span class="req">*</span>
+                </label>
+                <div class="input post-input-wrap" data-wrap-for="price_month">
+                  <input
+                    id="post-price-month"
+                    name="price_month"
+                    type="text"
+                    inputmode="numeric"
+                    class="post-native-input"
+                    value={formatVndInput(draft.price_month)}
+                    placeholder="Nhập số tiền"
+                    autocomplete="off"
+                   spellcheck="false"/>
+                  <span class="suffix">đ/tháng</span>
+                </div>
+                <p class="err" data-error-for="price_month" hidden></p>
+              </div>
+
+              <div class="field">
+                <label for="post-deposit-amount">
+                  Tiền cọc<span class="req">*</span>
+                </label>
+                <div class="input post-input-wrap" data-wrap-for="deposit_amount">
+                  <input
+                    id="post-deposit-amount"
+                    name="deposit_amount"
+                    type="text"
+                    inputmode="numeric"
+                    class="post-native-input"
+                    value={formatVndInput(draft.deposit_amount)}
+                    placeholder="Nhập số tiền"
+                    autocomplete="off"
+                   spellcheck="false"/>
+                  <span class="suffix">đ</span>
+                </div>
+                <p class="help">Thường bằng 1 tháng tiền phòng.</p>
+                <p class="err" data-error-for="deposit_amount" hidden></p>
+              </div>
+
+              <div class="field">
+                <span class="lbl">
+                  Điện<span class="req">*</span>
+                </span>
+                <div class="seg" role="group" aria-label="Cách tính tiền điện">
+                  {ELEC_MODE_OPTIONS.map((opt) => (
+                    <button
+                      type="button"
+                      class:list={[{ on: initialElecMode === opt.value }]}
+                      data-elec-mode={opt.value}
+                      data-suffix={opt.suffix}
+                      aria-pressed={initialElecMode === opt.value ? 'true' : 'false'}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  id="post-elec-price-wrap"
+                  class="input post-input-wrap post-cost-subinput"
+                  data-wrap-for="elec_price"
+                  hidden={initialElecMode === 'state'}
+                >
+                  <input
+                    id="post-elec-price"
+                    name="elec_price"
+                    type="text"
+                    inputmode="numeric"
+                    class="post-native-input"
+                    value={formatVndInput(initialElecPrice)}
+                    placeholder="Nhập số tiền"
+                    autocomplete="off"
+                   spellcheck="false"/>
+                  <span id="post-elec-suffix" class="suffix">{initialElecSuffix}</span>
+                </div>
+                <p id="post-elec-state-help" class="help" hidden={initialElecMode !== 'state'}>
+                  Tính theo hóa đơn EVN nhà nước.
+                </p>
+                <p class="err" data-error-for="elec_price" hidden></p>
+              </div>
+
+              <div class="field">
+                <span class="lbl">
+                  Nước<span class="req">*</span>
+                </span>
+                <div class="seg" role="group" aria-label="Cách tính tiền nước">
+                  {WATER_MODE_OPTIONS.map((opt) => (
+                    <button
+                      type="button"
+                      class:list={[{ on: initialWaterMode === opt.value }]}
+                      data-water-mode={opt.value}
+                      data-suffix={opt.suffix}
+                      aria-pressed={initialWaterMode === opt.value ? 'true' : 'false'}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div class="input post-input-wrap post-cost-subinput" data-wrap-for="water_price">
+                  <input
+                    id="post-water-price"
+                    name="water_price"
+                    type="text"
+                    inputmode="numeric"
+                    class="post-native-input"
+                    value={formatVndInput(initialWaterPrice)}
+                    placeholder="Nhập số tiền"
+                    autocomplete="off"
+                   spellcheck="false"/>
+                  <span id="post-water-suffix" class="suffix">{initialWaterSuffix}</span>
+                </div>
+                <p class="err" data-error-for="water_price" hidden></p>
+              </div>
+
+              <div class="field">
+                <label for="post-parking-mode">
+                  Gửi xe<span class="req">*</span>
+                </label>
+                <select id="post-parking-mode" name="parking_mode" class="input" data-cost-mode-select="parking">
+                  <option value="unknown" selected={initialParkingMode === 'unknown'}>Chưa rõ (hỏi chủ nhà)</option>
+                  <option value="free" selected={initialParkingMode === 'free'}>Miễn phí</option>
+                  <option value="included_rent" selected={initialParkingMode === 'included_rent'}>Đã gồm trong tiền phòng</option>
+                  <option value="paid" selected={initialParkingMode === 'paid'}>Có phí</option>
+                </select>
+                <div
+                  id="post-parking-price-wrap"
+                  class="input post-input-wrap post-cost-subinput"
+                  data-wrap-for="parking_price"
+                  hidden={initialParkingMode !== 'paid'}
+                >
+                  <input
+                    id="post-parking-price"
+                    name="parking_price"
+                    type="text"
+                    inputmode="numeric"
+                    class="post-native-input"
+                    value={formatVndInput(initialParkingPrice)}
+                    placeholder="Nhập số tiền"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <span class="suffix">đ/xe/tháng</span>
+                </div>
+                <p class="err" data-error-for="parking_price" hidden></p>
+              </div>
+
+              <div class="field">
+                <label for="post-wifi-mode">
+                  Wifi<span class="req">*</span>
+                </label>
+                <select id="post-wifi-mode" name="wifi_mode" class="input" data-cost-mode-select="wifi">
+                  <option value="unknown" selected={initialWifiMode === 'unknown'}>Chưa rõ (hỏi chủ nhà)</option>
+                  <option value="free" selected={initialWifiMode === 'free'}>Miễn phí</option>
+                  <option value="included_rent" selected={initialWifiMode === 'included_rent'}>Đã gồm trong tiền phòng</option>
+                  <option value="paid" selected={initialWifiMode === 'paid'}>Có phí</option>
+                </select>
+                <div
+                  id="post-wifi-price-wrap"
+                  class="input post-input-wrap post-cost-subinput"
+                  data-wrap-for="wifi_price"
+                  hidden={initialWifiMode !== 'paid'}
+                >
+                  <input
+                    id="post-wifi-price"
+                    name="wifi_price"
+                    type="text"
+                    inputmode="numeric"
+                    class="post-native-input"
+                    value={formatVndInput(initialWifiPrice)}
+                    placeholder="Nhập số tiền"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <span class="suffix">đ/phòng/tháng</span>
+                </div>
+                <p class="err" data-error-for="wifi_price" hidden></p>
+              </div>
+
+              <div class="field">
+                <label for="post-trash-mode">
+                  Rác<span class="req">*</span>
+                </label>
+                <select id="post-trash-mode" name="trash_mode" class="input" data-cost-mode-select="trash">
+                  <option value="unknown" selected={initialTrashMode === 'unknown'}>Chưa rõ (hỏi chủ nhà)</option>
+                  <option value="free" selected={initialTrashMode === 'free'}>Miễn phí</option>
+                  <option value="included_rent" selected={initialTrashMode === 'included_rent'}>Đã gồm trong tiền phòng</option>
+                  <option value="paid" selected={initialTrashMode === 'paid'}>Có phí</option>
+                </select>
+                <div
+                  id="post-trash-price-wrap"
+                  class="input post-input-wrap post-cost-subinput"
+                  data-wrap-for="trash_price"
+                  hidden={initialTrashMode !== 'paid'}
+                >
+                  <input
+                    id="post-trash-price"
+                    name="trash_price"
+                    type="text"
+                    inputmode="numeric"
+                    class="post-native-input"
+                    value={formatVndInput(initialTrashPrice)}
+                    placeholder="Nhập số tiền"
+                    autocomplete="off"
+                   spellcheck="false"/>
+                  <span class="suffix">đ/phòng/tháng</span>
+                </div>
+                <p class="err" data-error-for="trash_price" hidden></p>
+              </div>
+
+              <div class="field">
+                <span class="lbl">
+                  Phí khác <span class="muted post-lbl-opt">(không bắt buộc)</span>
+                </span>
+                <div id="post-other-fees-list" class="post-other-fees-list"></div>
+                <button type="button" id="post-add-other-fee" class="btn btn-outline btn-full post-add-fee-btn">
+                  <svg
+                    class="ic ic-sm"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  Thêm khoản phí khác
+                </button>
+                <p class="err" data-error-for="other_fees" hidden></p>
+              </div>
+
+              <div class="post-estimate-card" aria-live="polite">
+                <span class="post-estimate-ico" aria-hidden="true">
+                  <svg
+                    class="ic ic-sm"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </span>
+                <div>
+                  <div class="t-caption muted">Người thuê sẽ thấy ước tính</div>
+                  <div id="post-estimate-value" class="post-estimate-val">
+                    {initialEstimateVnd > 0
+                      ? `${formatVndInput(initialEstimateVnd)}đ/tháng`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+
+              <p id="post-step3-error" class="post-error post-form-error" role="alert" hidden></p>
+            </div>
+
+            <div class="actionbar post-actionbar">
+              <a class="btn btn-outline" href={prevHref}>
+                Quay lại
+              </a>
+              <button type="submit" id="post-step3-next-btn" class="btn btn-primary">
+                Tiếp tục
+              </button>
+            </div>
+          </form>
+        ) : step === 4 ? (
+          <form
+            id="post-step4-form"
+            novalidate
+            data-min-photos={PHOTO_MIN_COUNT}
+            data-max-photos={PHOTO_MAX_COUNT}
+            data-initial-photos={JSON.stringify(initialPhotos)}
+          >
+            <div class="post-intro">
+              <h2 class="t-title1">Ảnh và video thật</h2>
+              <p class="t-callout muted post-intro-sub">
+                Ảnh mới chụp giúp tin được duyệt nhanh và lên đầu danh sách.
+              </p>
+            </div>
+
+            <input
+              id="post-photo-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              hidden
+            />
+
+            <div id="post-photos-grid" class="post-photos-grid">
+              {initialPhotos.map((photo) => (
+                <div class="post-photo-tile" data-photo-id={photo.id}>
+                  <img
+                    class="post-photo-img"
+                    src={photo.url_480}
+                    alt={photo.alt ?? 'Ảnh phòng trọ'}
+                    width={photo.width}
+                    height={photo.height}
+                    loading="lazy"
+                  />
+                  {photo.is_cover ? (
+                    <span class="badge post-photo-cover-badge">Ảnh bìa</span>
+                  ) : (
+                    <button
+                      type="button"
+                      class="post-photo-set-cover"
+                      data-action="set-cover"
+                      data-photo-id={photo.id}
+                    >
+                      Đặt làm bìa
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class="post-photo-del"
+                    aria-label="Xóa ảnh"
+                    data-action="delete-photo"
+                    data-photo-id={photo.id}
+                  >
+                    <span class="post-photo-del-circle">
+                      <svg
+                        class="ic ic-sm"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          d="M18 6L6 18M6 6l12 12"
+                        />
+                      </svg>
+                    </span>
+                  </button>
+                </div>
+              ))}
+
+              <button
+                type="button"
+                id="post-photo-add-btn"
+                class="post-photo-add"
+                disabled={initialPhotos.length >= PHOTO_MAX_COUNT}
+              >
+                <svg
+                  class="ic ic-lg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <g
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                  >
+                    <path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </g>
+                </svg>
+                Thêm ảnh
+              </button>
+            </div>
+
+            <div id="post-manual-dates" class="post-manual-dates"></div>
+
+            <div class="post-video-wrap">
+              <button
+                type="button"
+                id="post-video-btn"
+                class="btn btn-outline btn-block post-video-btn"
+              >
+                <span class="icotile post-video-ico">
+                  <svg
+                    class="ic ic-sm"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <g
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                    >
+                      <path d="m16 13l5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" />
+                      <rect width="14" height="12" x="2" y="6" rx="2" />
+                    </g>
+                  </svg>
+                </span>
+                <span class="post-video-text">
+                  <span class="post-video-title">Thêm video</span>
+                  <span class="t-cap subtle post-video-sub">
+                    Khuyến khích, giúp người thuê tin hơn
+                  </span>
+                </span>
+              </button>
+              <p id="post-video-note" class="post-video-note" hidden>
+                Tải video trực tiếp hiện ưu tiên cho phòng do phongtrohcm.com quản lý. Anh chị có thể gửi video qua Zalo 0976 701 703 sau khi đăng tin.
+              </p>
+            </div>
+
+            <div class="post-checklist-wrap">
+              <div class="group">
+                <div class="li post-check-li">
+                  <span
+                    id="post-check-count"
+                    class:list={['check', { on: initialRecentEnough }]}
+                  >
+                    <svg
+                      class="ic ic-sm"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="3"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="2"
+                        d="M20 6L9 17l-5-5"
+                      />
+                    </svg>
+                  </span>
+                  <span class="grow t-foot" style="color:var(--ink)">
+                    Ít nhất 5 ảnh, chụp trong 30 ngày
+                  </span>
+                </div>
+                <div class="li post-check-li">
+                  <span
+                    id="post-check-rooms"
+                    class:list={['check', { on: initialPhotos.length >= 3 }]}
+                  >
+                    <svg
+                      class="ic ic-sm"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="3"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="2"
+                        d="M20 6L9 17l-5-5"
+                      />
+                    </svg>
+                  </span>
+                  <span class="grow t-foot" style="color:var(--ink)">
+                    Có ảnh toàn phòng, cửa sổ và WC
+                  </span>
+                </div>
+                <div class="li post-check-li">
+                  <span id="post-check-video" class="check"></span>
+                  <span class="grow t-foot" style="color:var(--ink-2)">
+                    Video quay một vòng phòng, 30–60 giây
+                  </span>
+                </div>
+                <div class="li post-check-li">
+                  <span id="post-check-clean" class="check on">
+                    <svg
+                      class="ic ic-sm"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="3"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="2"
+                        d="M20 6L9 17l-5-5"
+                      />
+                    </svg>
+                  </span>
+                  <span class="grow t-foot" style="color:var(--ink)">
+                    Không chèn chữ, logo hoặc số điện thoại lên ảnh
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="post-photo-notice-wrap">
+              <div class="notice notice-info">
+                <svg
+                  class="ic"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <g
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                  >
+                    <path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </g>
+                </svg>
+                <div>
+                  <b>Chưa có ảnh đẹp?</b> Anh chị tự chụp ảnh thật của phòng bằng điện thoại; ảnh mới giúp tin được duyệt nhanh.
+                </div>
+              </div>
+            </div>
+
+            <div class="post-photos-error-wrap">
+              <p id="post-step4-error" class="post-error post-form-error" role="alert" hidden></p>
+            </div>
+
+            <div class="actionbar post-actionbar">
+              <a class="btn btn-outline" href={prevHref}>
+                Quay lại
+              </a>
+              <button type="submit" id="post-step4-next-btn" class="btn btn-primary">
+                Tiếp tục
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form id="post-step5-form" class="post-step-form" novalidate>
+            <div class="post-intro">
+              <h2 class="t-title1 post-intro-h">Xem lại trước khi gửi</h2>
+              <p class="t-callout muted post-intro-sub">
+                Đây là cách người thuê sẽ thấy tin của anh chị.
+              </p>
+            </div>
+
+            <div class="post-review-wrap">
+              <div class="post-preview-card" data-testid="post-preview-card">
+                <div class="post-preview-ph">
+                  {reviewCoverUrl ? (
+                    <img
+                      class="post-preview-img"
+                      src={reviewCoverUrl}
+                      alt={draft.title || 'Ảnh phòng xem trước'}
+                    />
+                  ) : (
+                    <div class="post-preview-empty">Chưa có ảnh bìa</div>
+                  )}
+                  {draft.owner_kind === 'partner' && (
+                    <span class="badge badge-managed post-preview-badge">
+                      <img
+                        class="badge-logo"
+                        src="/brand/logo-icon.svg"
+                        alt=""
+                        width="14"
+                        height="14"
+                      />
+                      <span>Do phongtrohcm.com quản lý</span>
+                    </span>
+                  )}
+                  <span class="post-preview-heart" aria-hidden="true">
+                    <svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+                    </svg>
+                  </span>
+                  <span class="post-preview-count num">
+                    <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                      <circle cx="8.5" cy="8.5" r="1.5" />
+                      <polyline points="21 15 16 10 5 21" />
+                    </svg>
+                    {initialPhotos.length}
+                  </span>
+                </div>
+                <div class="post-preview-body">
+                  <div class="post-preview-price num">
+                    {reviewPriceMillions}
+                    <span>/tháng</span>
+                  </div>
+                  <div class="post-preview-title">
+                    {draft.title || 'Chưa nhập tiêu đề phòng'}
+                  </div>
+                  <div class="post-preview-meta">
+                    <div class="post-preview-meta-row">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                        <circle cx="12" cy="10" r="3" />
+                      </svg>
+                      <span>{reviewLocationLabel || 'Chưa chọn phường, quận'}</span>
+                    </div>
+                    {reviewNearestSchool && (
+                      <div class="post-preview-meta-row">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
+                          <path d="M6 12v5c3 3 9 3 12 0v-5" />
+                        </svg>
+                        <span>
+                          {reviewNearestSchool.distance_km.toLocaleString('vi-VN', {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 1,
+                          })}{' '}
+                          km tới {reviewNearestSchool.name}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <div class="post-preview-costs">
+                    <span>Điện <strong>{reviewElecText}</strong></span>
+                    <span>Nước <strong>{reviewWaterText}</strong></span>
+                    <span>Xe <strong>{reviewParkingText}</strong></span>
+                    <span>Wifi <strong>{reviewWifiText}</strong></span>
+                    <span>Rác <strong>{reviewTrashText}</strong></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="post-review-group" data-testid="post-review-summary">
+                <div class="post-review-row" data-testid="post-review-contact">
+                  <span class="post-review-ico" aria-hidden="true">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+                    </svg>
+                  </span>
+                  <div class="post-review-text">
+                    <div class="post-review-title">Số liên hệ hiển thị trên tin</div>
+                    <div class="post-review-sub num" id="post-review-contact-sub" data-contact-name={reviewContactName}>
+                      {isPartnerDraft
+                        ? `${reviewContactDisplay} · Nhân — phongtrohcm.com`
+                        : reviewContactDisplay
+                          ? `${reviewContactDisplay} · ${reviewContactName}`
+                          : 'Số điện thoại bạn xác minh sẽ hiển thị trên tin'}
+                    </div>
+                  </div>
+                  {isPartnerDraft ? (
+                    <span />
+                  ) : (
+                    <a class="post-review-edit" href="/tai-khoan">Đổi</a>
+                  )}
+                </div>
+
+                <div class="post-review-row">
+                  <span class={`post-review-ico${step1Complete ? '' : ' warn'}`} aria-hidden="true">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d={step1Complete ? 'M9 12l2 2 4-4' : 'M12 8v4m0 4h.01'} />
+                    </svg>
+                  </span>
+                  <div class="post-review-text">
+                    <div class="post-review-title">Thông tin phòng</div>
+                    <div class="post-review-sub">
+                      {reviewRoomTypeLabel} · {hasKnownArea(draft.area_m2) ? `${draft.area_m2} m² · ` : ''}{draft.max_occupants ?? 2} người
+                    </div>
+                  </div>
+                  <a class="post-review-edit" href={`/chu-nha/dang-tin/${draft.id}/1`}>Sửa</a>
+                </div>
+
+                <div class="post-review-row">
+                  <span class={`post-review-ico${step2Complete ? '' : ' warn'}`} aria-hidden="true">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d={step2Complete ? 'M9 12l2 2 4-4' : 'M12 8v4m0 4h.01'} />
+                    </svg>
+                  </span>
+                  <div class="post-review-text">
+                    <div class="post-review-title">Vị trí</div>
+                    <div class="post-review-sub">
+                      {reviewWardObj?.name || 'Chưa chọn phường'} ·{' '}
+                      {draft.hide_house_number ? 'số nhà được ẩn' : 'hiện số nhà'}
+                    </div>
+                  </div>
+                  <a class="post-review-edit" href={`/chu-nha/dang-tin/${draft.id}/2`}>Sửa</a>
+                </div>
+
+                <div class="post-review-row">
+                  <span class={`post-review-ico${step3Complete ? '' : ' warn'}`} aria-hidden="true">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d={step3Complete ? 'M9 12l2 2 4-4' : 'M12 8v4m0 4h.01'} />
+                    </svg>
+                  </span>
+                  <div class="post-review-text">
+                    <div class="post-review-title">Chi phí</div>
+                    <div class="post-review-sub">
+                      {step3Complete
+                        ? `Đủ 5 khoản · ước tính ${(initialEstimateVnd ?? 0).toLocaleString('vi-VN')}đ/tháng`
+                        : 'Chưa nhập đủ 5 khoản chi phí'}
+                    </div>
+                  </div>
+                  <a class="post-review-edit" href={`/chu-nha/dang-tin/${draft.id}/3`}>Sửa</a>
+                </div>
+
+                <div class="post-review-row">
+                  <span class={`post-review-ico${step4Complete ? '' : ' warn'}`} aria-hidden="true">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d={step4Complete ? 'M9 12l2 2 4-4' : 'M12 8v4m0 4h.01'} />
+                    </svg>
+                  </span>
+                  <div class="post-review-text">
+                    <div class="post-review-title">Ảnh và video</div>
+                    <div class="post-review-sub">
+                      {initialPhotos.length} ảnh mới{initialPhotos.length < PHOTO_MIN_COUNT ? ` (cần tối thiểu ${PHOTO_MIN_COUNT})` : ''}
+                    </div>
+                  </div>
+                  <a class="post-review-edit" href={`/chu-nha/dang-tin/${draft.id}/4`}>Sửa</a>
+                </div>
+              </div>
+
+              {!phoneVerified && (
+                <div class="post-phone-verify-note" data-testid="post-phone-verify-note">
+                  <p class="post-phone-verify-msg">
+                    Bạn cần xác minh số điện thoại trước khi gửi duyệt.
+                  </p>
+                  <button type="button" id="post-open-phone-verify" class="btn btn-outline">
+                    Xác minh số điện thoại
+                  </button>
+                </div>
+              )}
+
+              <label class="post-commit-row" for="post-commit-checkbox">
+                <input
+                  id="post-commit-checkbox"
+                  class="post-commit-cb"
+                  type="checkbox"
+                  checked={isAlreadyPending}
+                />
+                <span>
+                  Tôi cam kết thông tin và ảnh là thật, không yêu cầu khách chuyển cọc trước khi xem phòng.
+                </span>
+              </label>
+
+              <p class="post-sla-note">
+                Tin được duyệt trong khoảng 2 giờ (8:00–21:00).
+              </p>
+
+              <p id="post-step5-error" class="form-error" role="alert" hidden></p>
+
+              <div id="post-submit-success" class="post-submit-success" hidden={!isAlreadyPending}>
+                <div class="post-submit-success-title">Đã gửi duyệt tin thành công</div>
+                <div>
+                  Tin của anh chị đang ở trạng thái <strong>Chờ duyệt</strong> và sẽ được kiểm tra trong khoảng 2 giờ (8:00–21:00).
+                </div>
+                <a class="post-submit-success-link" href="/tai-khoan">Về tài khoản</a>
+              </div>
+            </div>
+
+            <div class="actionbar post-actionbar">
+              <a class="btn btn-outline" href={prevHref}>
+                Quay lại
+              </a>
+              <button
+                type="submit"
+                id="post-step5-submit-btn"
+                class="btn btn-primary"
+                disabled={isAlreadyPending}
+              >
+                {isAlreadyPending ? 'Đã gửi duyệt' : 'Gửi duyệt tin'}
+              </button>
+            </div>
+          </form>
+        )
+      }
+    </div>
+  </div>
+  {!phoneVerified && <PhoneVerifySheet reloadOnSuccess={false} />}
+</BaseLayout>
+
+<script>
+  const page = document.querySelector<HTMLElement>('.post-page');
+  const form = document.getElementById('post-step1-form') as HTMLFormElement | null;
+
+  if (page && form) {
+    const formEl = form;
+    const draftId = page.dataset.draftId ?? '';
+    const statusEl = document.getElementById('post-autosave-status');
+    const titleInput = document.getElementById('post-title') as HTMLTextAreaElement | null;
+    const titleCountEl = document.getElementById('post-title-count');
+    const areaInput = document.getElementById('post-area') as HTMLInputElement | null;
+    const occupantsInput = document.getElementById('post-occupants') as HTMLInputElement | null;
+    const descInput = document.getElementById('post-desc') as HTMLTextAreaElement | null;
+    const dateInput = document.getElementById('post-available-from') as HTMLInputElement | null;
+    const dateDisplayEl = document.getElementById('post-date-display');
+    const furnitureHelpEl = document.getElementById('post-furniture-help');
+    const nextBtn = document.getElementById('post-next-btn') as HTMLButtonElement | null;
+    const formErrorEl = document.getElementById('post-form-error');
+
+    const roomTypeButtons = Array.from(
+      form.querySelectorAll<HTMLButtonElement>('[data-room-type]')
+    );
+    const furnitureButtons = Array.from(
+      form.querySelectorAll<HTMLButtonElement>('[data-furniture]')
+    );
+    const amenityButtons = Array.from(
+      form.querySelectorAll<HTMLButtonElement>('[data-amenity]')
+    );
+
+    let autosaveTimer: number | null = null;
+    let isSubmitting = false;
+
+    function formatIsoToVn(iso: string): string {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+    }
+
+    function getSelectedRoomType(): string {
+      const active = roomTypeButtons.find((b) => b.classList.contains('on'));
+      return active?.dataset.roomType ?? 'phong-tro';
+    }
+
+    function getSelectedFurniture(): string {
+      const active = furnitureButtons.find((b) => b.classList.contains('on'));
+      return active?.dataset.furniture ?? 'basic';
+    }
+
+    function getSelectedAmenities(): string[] {
+      return amenityButtons
+        .filter((b) => b.classList.contains('on'))
+        .map((b) => b.dataset.amenity ?? '')
+        .filter(Boolean);
+    }
+
+    function setChipState(btn: HTMLButtonElement, on: boolean) {
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+
+    formEl.querySelectorAll('[data-cost-mode-select]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const selectEl = sel as unknown as HTMLSelectElement;
+        const key = selectEl.dataset.costModeSelect;
+        const wrap = key ? document.getElementById(`post-${key}-price-wrap`) : null;
+        if (wrap) {
+          wrap.hidden = selectEl.value !== 'paid';
+        }
+        const err = key ? formEl.querySelector<HTMLElement>(`[data-error-for="${key}_price"]`) : null;
+        if (err && selectEl.value !== 'paid') {
+          err.innerHTML = '';
+          err.hidden = true;
+        }
+      });
+    });
+
+    function collectPayload() {
+      return {
+        room_type: getSelectedRoomType(),
+        title: titleInput?.value ?? '',
+        area_m2: areaInput?.value ?? '',
+        max_occupants: occupantsInput?.value ?? '',
+        furniture: getSelectedFurniture(),
+        amenities: getSelectedAmenities(),
+        description: descInput?.value ?? '',
+        available_from: dateInput?.value ?? '',
+      };
+    }
+
+    function clearErrors() {
+      if (formErrorEl) {
+        formErrorEl.hidden = true;
+        formErrorEl.textContent = '';
+      }
+      formEl.querySelectorAll<HTMLElement>('[data-error-for]').forEach((el) => {
+        el.hidden = true;
+        el.textContent = '';
+      });
+      formEl.querySelectorAll<HTMLElement>('.input.error').forEach((el) => {
+        el.classList.remove('error');
+      });
+    }
+
+    function showFieldErrors(fieldErrors: Record<string, string>, fallbackMessage?: string) {
+      let shownAny = false;
+      for (const [key, msg] of Object.entries(fieldErrors)) {
+        const errEl = formEl.querySelector<HTMLElement>(`[data-error-for="${key}"]`);
+        if (errEl) {
+          errEl.textContent = msg;
+          errEl.hidden = false;
+          shownAny = true;
+        }
+        const fieldWrap = formEl.querySelector<HTMLElement>(`[data-field="${key}"] .input`);
+        if (fieldWrap) {
+          fieldWrap.classList.add('error');
+        }
+      }
+      if (!shownAny && fallbackMessage && formErrorEl) {
+        formErrorEl.textContent = fallbackMessage;
+        formErrorEl.hidden = false;
+      }
+    }
+
+    function setStatus(text: string) {
+      if (statusEl) statusEl.textContent = text;
+    }
+
+    async function saveDraft(autosave: boolean) {
+      if (!draftId) return { ok: false, error: null };
+      if (autosave) setStatus('Đang lưu…');
+      try {
+        const res = await fetch(`/api/v1/landlord/listings/${encodeURIComponent(draftId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            step: 1,
+            autosave,
+            data: collectPayload(),
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: { message_vi?: string; field_errors?: Record<string, string> };
+        };
+        if (!res.ok) {
+          if (autosave) setStatus('Tự lưu nháp');
+          return { ok: false, error: json.error ?? { message_vi: 'Không thể lưu tin nháp.' } };
+        }
+        setStatus('Đã lưu nháp');
+        return { ok: true, error: null };
+      } catch {
+        if (autosave) setStatus('Tự lưu nháp');
+        return { ok: false, error: { message_vi: 'Lỗi kết nối. Vui lòng thử lại.' } };
+      }
+    }
+
+    function scheduleAutosave() {
+      if (autosaveTimer !== null) {
+        window.clearTimeout(autosaveTimer);
+      }
+      autosaveTimer = window.setTimeout(() => {
+        autosaveTimer = null;
+        if (!isSubmitting) {
+          void saveDraft(true);
+        }
+      }, 450);
+    }
+
+    roomTypeButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        roomTypeButtons.forEach((b) => setChipState(b, b === btn));
+        if (btn.dataset.roomType === 'phong-co-gac') {
+          const loftBtn = amenityButtons.find((a) => a.dataset.amenity === 'gac_lung');
+          if (loftBtn) setChipState(loftBtn, true);
+        }
+        clearErrors();
+        scheduleAutosave();
+      });
+    });
+
+    furnitureButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        furnitureButtons.forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        if (furnitureHelpEl && btn.dataset.help) {
+          furnitureHelpEl.textContent = btn.dataset.help;
+        }
+        clearErrors();
+        scheduleAutosave();
+      });
+    });
+
+    amenityButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = !btn.classList.contains('on');
+        setChipState(btn, next);
+        scheduleAutosave();
+      });
+    });
+
+    titleInput?.addEventListener('input', () => {
+      if (titleCountEl) {
+        titleCountEl.textContent = `${titleInput.value.length}/70`;
+      }
+      clearErrors();
+      scheduleAutosave();
+    });
+
+    areaInput?.addEventListener('input', () => {
+      clearErrors();
+      scheduleAutosave();
+    });
+
+    occupantsInput?.addEventListener('input', () => {
+      clearErrors();
+      scheduleAutosave();
+    });
+
+    descInput?.addEventListener('input', () => {
+      clearErrors();
+      scheduleAutosave();
+    });
+
+    dateInput?.addEventListener('change', () => {
+      if (dateDisplayEl && dateInput.value) {
+        dateDisplayEl.textContent = formatIsoToVn(dateInput.value);
+      }
+      clearErrors();
+      scheduleAutosave();
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (isSubmitting) return;
+      if (autosaveTimer !== null) {
+        window.clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+      }
+      clearErrors();
+      isSubmitting = true;
+      if (nextBtn) nextBtn.disabled = true;
+
+      const result = await saveDraft(false);
+      isSubmitting = false;
+      if (nextBtn) nextBtn.disabled = false;
+
+      if (!result.ok) {
+        showFieldErrors(
+          result.error?.field_errors ?? {},
+          result.error?.message_vi ?? 'Vui lòng kiểm tra lại thông tin.'
+        );
+        return;
+      }
+
+      window.location.href = `/chu-nha/dang-tin/${encodeURIComponent(draftId)}/2`;
+    });
+  }
+
+  const step2Form = document.getElementById('post-step2-form') as HTMLFormElement | null;
+
+  if (page && step2Form) {
+    const formEl = step2Form;
+    const draftId = page.dataset.draftId ?? '';
+    const statusEl = document.getElementById('post-autosave-status');
+    const addressInput = document.getElementById('post-address') as HTMLInputElement | null;
+    const suggestBox = document.getElementById('post-address-suggest') as HTMLElement | null;
+    const wardSelect = document.getElementById('post-ward-id') as HTMLSelectElement | null;
+    const areaSelect = document.getElementById('post-area-id') as HTMLSelectElement | null;
+    const pinMap = document.getElementById('post-pin-map') as HTMLElement | null;
+    const pinPan = document.getElementById('post-pin-pan') as SVGGElement | null;
+    const hideHouseBtn = document.getElementById('post-hide-house') as HTMLButtonElement | null;
+    const schoolsBox = document.getElementById('post-nearby-schools') as HTMLElement | null;
+    const geoWarnEl = document.getElementById('post-geo-mismatch-note') as HTMLElement | null;
+    const nextBtn = document.getElementById('post-step2-next-btn') as HTMLButtonElement | null;
+    const formErrorEl = document.getElementById('post-step2-error') as HTMLElement | null;
+
+    type SchoolData = {
+      id: string;
+      slug: string;
+      name: string;
+      short_name: string;
+      lat: number;
+      lng: number;
+      area_id: string;
+    };
+    type WardData = {
+      id: string;
+      slug: string;
+      name: string;
+      centroid_lat: number;
+      centroid_lng: number;
+      area_id: string;
+      area_name: string;
+    };
+    type Suggestion = {
+      label: string;
+      sublabel: string;
+      street: string;
+      house_number: string | null;
+      ward_id: string;
+      ward_name: string;
+      area_id: string;
+      area_name: string;
+      lat: number;
+      lng: number;
+    };
+
+    const allSchools: SchoolData[] = JSON.parse(formEl.dataset.schools ?? '[]');
+    const allWards: WardData[] = JSON.parse(formEl.dataset.wards ?? '[]');
+    const wardById = new Map(allWards.map((w) => [w.id, w]));
+
+    let currentLat = Number(formEl.dataset.lat ?? '10.7769');
+    let currentLng = Number(formEl.dataset.lng ?? '106.7009');
+    let currentHouseNumber: string | null = formEl.dataset.houseNumber || null;
+    let currentStreet = formEl.dataset.street || '';
+    let panX = 0;
+    let panY = 0;
+    let autosaveTimer: number | null = null;
+    let suggestTimer: number | null = null;
+    let isSubmitting = false;
+
+    function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+      const toRad = (deg: number) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function formatKmVi(km: number): string {
+      const rounded = Math.max(0.1, Math.round(km * 10) / 10);
+      return `${rounded.toFixed(1).replace('.', ',')} km`;
+    }
+
+    function parseAddress(raw: string): { house_number: string | null; street: string } {
+      const cleaned = raw.trim().replace(/\s+/g, ' ');
+      if (!cleaned) return { house_number: null, street: '' };
+      const alleyMatch = /^(hẻm\s+\d+[a-z0-9/-]*)\s+(.+)$/i.exec(cleaned);
+      if (alleyMatch) {
+        return { house_number: alleyMatch[1]!.trim(), street: alleyMatch[2]!.trim() };
+      }
+      const numMatch = /^(\d+[a-z0-9/-]*)\s+(.+)$/i.exec(cleaned);
+      if (numMatch) {
+        return { house_number: numMatch[1]!.trim(), street: numMatch[2]!.trim() };
+      }
+      return { house_number: null, street: cleaned };
+    }
+
+    function renderNearbySchools() {
+      if (!schoolsBox) return;
+      const nearest = allSchools
+        .map((s) => ({ ...s, dist: haversineKm(currentLat, currentLng, s.lat, s.lng) }))
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, 3);
+
+      schoolsBox.innerHTML = '';
+      for (const s of nearest) {
+        const row = document.createElement('div');
+        row.className = 'li';
+        row.innerHTML =
+          '<span class="icotile post-school-ico" aria-hidden="true">' +
+          '<svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">' +
+          '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">' +
+          '<path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0zM22 10v6"/>' +
+          '<path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></g></svg></span>';
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'grow t-callout';
+        nameSpan.textContent = s.short_name;
+        const distB = document.createElement('b');
+        distB.className = 'num t-callout';
+        distB.textContent = formatKmVi(s.dist);
+        row.appendChild(nameSpan);
+        row.appendChild(distB);
+        schoolsBox.appendChild(row);
+      }
+    }
+
+    function updateGeoMismatchWarning() {
+      if (!geoWarnEl || !wardSelect) return;
+      const w = wardById.get(wardSelect.value);
+      if (!w) {
+        geoWarnEl.hidden = true;
+        return;
+      }
+      const dist = haversineKm(currentLat, currentLng, w.centroid_lat, w.centroid_lng);
+      geoWarnEl.hidden = dist <= 5;
+    }
+
+    function setStatus(text: string) {
+      if (statusEl) statusEl.textContent = text;
+    }
+
+    function clearErrors() {
+      if (formErrorEl) {
+        formErrorEl.hidden = true;
+        formErrorEl.textContent = '';
+      }
+      formEl.querySelectorAll<HTMLElement>('[data-error-for]').forEach((el) => {
+        el.hidden = true;
+        el.textContent = '';
+      });
+      formEl.querySelectorAll<HTMLElement>('.input.error').forEach((el) => {
+        el.classList.remove('error');
+      });
+    }
+
+    function showFieldErrors(fieldErrors: Record<string, string>, fallbackMessage?: string) {
+      let shownAny = false;
+      for (const [key, msg] of Object.entries(fieldErrors)) {
+        const errEl = formEl.querySelector<HTMLElement>(`[data-error-for="${key}"]`);
+        if (errEl) {
+          errEl.textContent = msg;
+          errEl.hidden = false;
+          shownAny = true;
+        }
+        const fieldWrap = formEl.querySelector<HTMLElement>(`[data-field="${key}"] .input`);
+        if (fieldWrap) {
+          fieldWrap.classList.add('error');
+        }
+      }
+      if (!shownAny && fallbackMessage && formErrorEl) {
+        formErrorEl.textContent = fallbackMessage;
+        formErrorEl.hidden = false;
+      }
+    }
+
+    formEl.querySelectorAll('[data-cost-mode-select]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const selectEl = sel as unknown as HTMLSelectElement;
+        const key = selectEl.dataset.costModeSelect;
+        const wrap = key ? document.getElementById(`post-${key}-price-wrap`) : null;
+        if (wrap) {
+          wrap.hidden = selectEl.value !== 'paid';
+        }
+        const err = key ? formEl.querySelector<HTMLElement>(`[data-error-for="${key}_price"]`) : null;
+        if (err && selectEl.value !== 'paid') {
+          err.innerHTML = '';
+          err.hidden = true;
+        }
+      });
+    });
+
+    function collectPayload() {
+      const parsed = parseAddress(addressInput?.value ?? '');
+      const street = parsed.street || currentStreet;
+      const houseNumber = parsed.house_number ?? (parsed.street ? null : currentHouseNumber);
+      return {
+        street,
+        house_number: houseNumber,
+        ward_id: wardSelect?.value ?? '',
+        area_id: areaSelect?.value ?? '',
+        lat: Number(currentLat.toFixed(6)),
+        lng: Number(currentLng.toFixed(6)),
+        hide_house_number: hideHouseBtn?.classList.contains('on') ?? true,
+      };
+    }
+
+    async function saveStep2(autosave: boolean) {
+      if (!draftId) return { ok: false, error: null };
+      if (autosave) setStatus('Đang lưu…');
+      try {
+        const res = await fetch(`/api/v1/landlord/listings/${encodeURIComponent(draftId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            step: 2,
+            autosave,
+            data: collectPayload(),
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          draft?: { geo_mismatch?: boolean };
+          error?: { message_vi?: string; field_errors?: Record<string, string> };
+        };
+        if (!res.ok) {
+          if (autosave) setStatus('Tự lưu nháp');
+          return { ok: false, error: json.error ?? { message_vi: 'Không thể lưu vị trí.' } };
+        }
+        if (geoWarnEl && typeof json.draft?.geo_mismatch === 'boolean') {
+          geoWarnEl.hidden = !json.draft.geo_mismatch;
+        }
+        setStatus('Đã lưu nháp');
+        return { ok: true, error: null };
+      } catch {
+        if (autosave) setStatus('Tự lưu nháp');
+        return { ok: false, error: { message_vi: 'Lỗi kết nối. Vui lòng thử lại.' } };
+      }
+    }
+
+    function scheduleAutosave() {
+      if (autosaveTimer !== null) window.clearTimeout(autosaveTimer);
+      autosaveTimer = window.setTimeout(() => {
+        autosaveTimer = null;
+        if (!isSubmitting) void saveStep2(true);
+      }, 450);
+    }
+
+    function renderSuggestions(items: Suggestion[]) {
+      if (!suggestBox) return;
+      if (items.length === 0) {
+        suggestBox.hidden = true;
+        suggestBox.innerHTML = '';
+        return;
+      }
+      suggestBox.innerHTML = '';
+      items.forEach((item, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = idx === 0 ? 'li post-addr-item on' : 'li post-addr-item';
+        btn.setAttribute('role', 'option');
+        btn.innerHTML =
+          '<svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">' +
+          '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/>' +
+          '<circle cx="12" cy="10" r="3"/></g></svg>';
+        const grow = document.createElement('div');
+        grow.className = 'grow';
+        const titleDiv = document.createElement('div');
+        titleDiv.className = idx === 0 ? 't-callout post-addr-title' : 't-callout';
+        titleDiv.textContent = item.label;
+        const subDiv = document.createElement('div');
+        subDiv.className = 't-foot subtle';
+        subDiv.textContent = item.sublabel;
+        grow.appendChild(titleDiv);
+        grow.appendChild(subDiv);
+        btn.appendChild(grow);
+
+        btn.addEventListener('click', () => {
+          if (addressInput) addressInput.value = item.label;
+          currentStreet = item.street;
+          currentHouseNumber = item.house_number;
+          if (wardSelect) wardSelect.value = item.ward_id;
+          if (areaSelect) areaSelect.value = item.area_id;
+          currentLat = item.lat;
+          currentLng = item.lng;
+          panX = 0;
+          panY = 0;
+          pinPan?.setAttribute('transform', 'translate(0 0)');
+          suggestBox.hidden = true;
+          clearErrors();
+          renderNearbySchools();
+          updateGeoMismatchWarning();
+          scheduleAutosave();
+        });
+        suggestBox.appendChild(btn);
+      });
+      suggestBox.hidden = false;
+    }
+
+    async function fetchSuggestions(query: string) {
+      if (query.trim().length < 2) {
+        renderSuggestions([]);
+        return;
+      }
+      try {
+        const res = await fetch(`/api/v1/geo/address?q=${encodeURIComponent(query.trim())}`);
+        if (!res.ok) return;
+        const json = (await res.json()) as { items?: Suggestion[] };
+        renderSuggestions(json.items ?? []);
+      } catch {
+        // ignore network errors during autocomplete
+      }
+    }
+
+    addressInput?.addEventListener('input', () => {
+      clearErrors();
+      const parsed = parseAddress(addressInput.value);
+      currentStreet = parsed.street;
+      currentHouseNumber = parsed.house_number;
+      if (suggestTimer !== null) window.clearTimeout(suggestTimer);
+      suggestTimer = window.setTimeout(() => {
+        void fetchSuggestions(addressInput.value);
+      }, 220);
+      scheduleAutosave();
+    });
+
+    wardSelect?.addEventListener('change', () => {
+      clearErrors();
+      const w = wardById.get(wardSelect.value);
+      if (w) {
+        if (areaSelect && w.area_id) {
+          areaSelect.value = w.area_id;
+        }
+        currentLat = w.centroid_lat;
+        currentLng = w.centroid_lng;
+        panX = 0;
+        panY = 0;
+        pinPan?.setAttribute('transform', 'translate(0 0)');
+        renderNearbySchools();
+        updateGeoMismatchWarning();
+      }
+      scheduleAutosave();
+    });
+
+    areaSelect?.addEventListener('change', () => {
+      clearErrors();
+      scheduleAutosave();
+    });
+
+    hideHouseBtn?.addEventListener('click', () => {
+      const next = !hideHouseBtn.classList.contains('on');
+      hideHouseBtn.classList.toggle('on', next);
+      hideHouseBtn.setAttribute('aria-checked', next ? 'true' : 'false');
+      scheduleAutosave();
+    });
+
+    // Draggable map pin adjustment
+    if (pinMap) {
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let startPanX = 0;
+      let startPanY = 0;
+      let startLat = currentLat;
+      let startLng = currentLng;
+
+      pinMap.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        startPanX = panX;
+        startPanY = panY;
+        startLat = currentLat;
+        startLng = currentLng;
+        pinMap.setPointerCapture?.(e.pointerId);
+      });
+
+      pinMap.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        panX = Math.max(-80, Math.min(80, startPanX + dx));
+        panY = Math.max(-60, Math.min(60, startPanY + dy));
+        pinPan?.setAttribute('transform', `translate(${panX.toFixed(1)} ${panY.toFixed(1)})`);
+
+        // ~0.00004 deg per pixel (~4.5m/px)
+        currentLat = Number((startLat + dy * 0.00004).toFixed(6));
+        currentLng = Number((startLng - dx * 0.00004).toFixed(6));
+        renderNearbySchools();
+        updateGeoMismatchWarning();
+      });
+
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        scheduleAutosave();
+      };
+
+      pinMap.addEventListener('pointerup', endDrag);
+      pinMap.addEventListener('pointercancel', endDrag);
+
+      pinMap.addEventListener('keydown', (e) => {
+        const step = 0.0005;
+        if (e.key === 'ArrowUp') currentLat += step;
+        else if (e.key === 'ArrowDown') currentLat -= step;
+        else if (e.key === 'ArrowLeft') currentLng -= step;
+        else if (e.key === 'ArrowRight') currentLng += step;
+        else return;
+        e.preventDefault();
+        renderNearbySchools();
+        updateGeoMismatchWarning();
+        scheduleAutosave();
+      });
+    }
+
+    formEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (isSubmitting) return;
+      if (autosaveTimer !== null) {
+        window.clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+      }
+      clearErrors();
+      isSubmitting = true;
+      if (nextBtn) nextBtn.disabled = true;
+
+      const result = await saveStep2(false);
+      isSubmitting = false;
+      if (nextBtn) nextBtn.disabled = false;
+
+      if (!result.ok) {
+        showFieldErrors(
+          result.error?.field_errors ?? {},
+          result.error?.message_vi ?? 'Vui lòng kiểm tra lại vị trí phòng.'
+        );
+        return;
+      }
+
+      window.location.href = `/chu-nha/dang-tin/${encodeURIComponent(draftId)}/3`;
+    });
+  }
+
+  const step3Form = document.getElementById('post-step3-form') as HTMLFormElement | null;
+
+  if (page && step3Form) {
+    const formEl = step3Form;
+    const draftId = page.dataset.draftId ?? '';
+    const statusEl = document.getElementById('post-autosave-status');
+    const priceInput = document.getElementById('post-price-month') as HTMLInputElement | null;
+    const depositInput = document.getElementById('post-deposit-amount') as HTMLInputElement | null;
+    const elecPriceInput = document.getElementById('post-elec-price') as HTMLInputElement | null;
+    const elecPriceWrap = document.getElementById('post-elec-price-wrap') as HTMLElement | null;
+    const elecSuffixEl = document.getElementById('post-elec-suffix') as HTMLElement | null;
+    const elecStateHelp = document.getElementById('post-elec-state-help') as HTMLElement | null;
+    const waterPriceInput = document.getElementById('post-water-price') as HTMLInputElement | null;
+    const waterSuffixEl = document.getElementById('post-water-suffix') as HTMLElement | null;
+    const parkingPriceInput = document.getElementById('post-parking-price') as HTMLInputElement | null;
+    const wifiSwitch = document.getElementById('post-wifi-included') as HTMLButtonElement | null;
+    const wifiPriceWrap = document.getElementById('post-wifi-price-wrap') as HTMLElement | null;
+    const wifiPriceInput = document.getElementById('post-wifi-price') as HTMLInputElement | null;
+    const trashPriceInput = document.getElementById('post-trash-price') as HTMLInputElement | null;
+    const otherFeesList = document.getElementById('post-other-fees-list') as HTMLElement | null;
+    const addOtherFeeBtn = document.getElementById('post-add-other-fee') as HTMLButtonElement | null;
+    const estimateValueEl = document.getElementById('post-estimate-value') as HTMLElement | null;
+    const nextBtn = document.getElementById('post-step3-next-btn') as HTMLButtonElement | null;
+    const formErrorEl = document.getElementById('post-step3-error') as HTMLElement | null;
+
+    const elecButtons = Array.from(formEl.querySelectorAll<HTMLButtonElement>('[data-elec-mode]'));
+    const waterButtons = Array.from(formEl.querySelectorAll<HTMLButtonElement>('[data-water-mode]'));
+
+    type OtherFeeRow = { name: string; amount: string; unit: string };
+    let otherFees: OtherFeeRow[] = [];
+    try {
+      const parsed = JSON.parse(formEl.dataset.otherFees ?? '[]');
+      if (Array.isArray(parsed)) {
+        otherFees = parsed.map((item: { name?: string; amount?: number; unit?: string }) => ({
+          name: item.name ?? '',
+          amount:
+            typeof item.amount === 'number' && Number.isFinite(item.amount)
+              ? formatVnd(item.amount)
+              : '',
+          unit: item.unit ?? 'đ/tháng',
+        }));
+      }
+    } catch {
+      otherFees = [];
+    }
+
+    let autosaveTimer: number | null = null;
+    let isSubmitting = false;
+
+    function parseVnd(raw: string | null | undefined): number | null {
+      if (!raw) return null;
+      const cleaned = raw.trim().replace(/[.,\s_]/g, '');
+      if (!/^\d+$/.test(cleaned)) return null;
+      const n = Number(cleaned);
+      return Number.isSafeInteger(n) && n >= 0 ? n : null;
+    }
+
+    function formatVnd(n: number | null): string {
+      if (n === null || !Number.isFinite(n) || n < 0) return '';
+      return Math.round(n)
+        .toString()
+        .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    }
+
+    function getElecMode(): string {
+      return elecButtons.find((b) => b.classList.contains('on'))?.dataset.elecMode ?? 'per_kwh';
+    }
+
+    function getWaterMode(): string {
+      return waterButtons.find((b) => b.classList.contains('on'))?.dataset.waterMode ?? 'per_person';
+    }
+
+    function isWifiIncluded(): boolean {
+      return wifiSwitch?.classList.contains('on') ?? true;
+    }
+
+    function updateEstimate() {
+      if (!estimateValueEl) return;
+      const rent = parseVnd(priceInput?.value) ?? 0;
+      const elecMode = getElecMode();
+      const elecPrice = parseVnd(elecPriceInput?.value) ?? 0;
+      const elec =
+        elecMode === 'per_kwh'
+          ? elecPrice * 80
+          : elecMode === 'state'
+            ? 2500 * 80
+            : elecMode === 'fixed'
+              ? elecPrice
+              : 0;
+
+      const waterMode = getWaterMode();
+      const waterPrice = parseVnd(waterPriceInput?.value) ?? 0;
+      const water = waterMode === 'per_m3' ? waterPrice * 4 : waterPrice;
+
+      const parking = parseVnd(parkingPriceInput?.value) ?? 0;
+      const wifi = isWifiIncluded() ? 0 : (parseVnd(wifiPriceInput?.value) ?? 0);
+      const trash = parseVnd(trashPriceInput?.value) ?? 0;
+      const otherTotal = otherFees.reduce((sum, item) => sum + (parseVnd(item.amount) ?? 0), 0);
+
+      const total = rent + elec + water + parking + wifi + trash + otherTotal;
+      if (total <= 0) {
+        estimateValueEl.textContent = '—';
+        return;
+      }
+      const rounded = Math.round(total / 100_000) * 100_000;
+      estimateValueEl.textContent = `${formatVnd(rounded)}đ/tháng`;
+    }
+
+    function updateNextButtonVisual() {
+      if (!nextBtn) return;
+      const elecMode = getElecMode();
+      const hasAllRequired =
+        parseVnd(priceInput?.value) !== null &&
+        parseVnd(depositInput?.value) !== null &&
+        (elecMode === 'state' || parseVnd(elecPriceInput?.value) !== null) &&
+        parseVnd(waterPriceInput?.value) !== null &&
+        parseVnd(parkingPriceInput?.value) !== null &&
+        (isWifiIncluded() || parseVnd(wifiPriceInput?.value) !== null) &&
+        parseVnd(trashPriceInput?.value) !== null;
+      nextBtn.classList.toggle('post-btn-incomplete', !hasAllRequired);
+    }
+
+    formEl.querySelectorAll('[data-cost-mode-select]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const selectEl = sel as unknown as HTMLSelectElement;
+        const key = selectEl.dataset.costModeSelect;
+        const wrap = key ? document.getElementById(`post-${key}-price-wrap`) : null;
+        if (wrap) {
+          wrap.hidden = selectEl.value !== 'paid';
+        }
+        const err = key ? formEl.querySelector<HTMLElement>(`[data-error-for="${key}_price"]`) : null;
+        if (err && selectEl.value !== 'paid') {
+          err.innerHTML = '';
+          err.hidden = true;
+        }
+      });
+    });
+
+    function collectPayload() {
+      const getCostMode = (key: string) =>
+        ((formEl.querySelector(`[data-cost-mode-select="${key}"]`) as HTMLSelectElement | null)?.value ?? 'unknown') as import('@/lib/costs').CostMode;
+      const parkingMode = getCostMode('parking');
+      const wifiMode = getCostMode('wifi');
+      const trashMode = getCostMode('trash');
+      return {
+        price_month: parseVnd(priceInput?.value),
+        deposit_amount: parseVnd(depositInput?.value),
+        elec_mode: getElecMode(),
+        elec_price: getElecMode() === 'state' || getElecMode() === 'unknown' ? 0 : parseVnd(elecPriceInput?.value),
+        water_mode: getWaterMode(),
+        water_price: getWaterMode() === 'unknown' ? 0 : parseVnd(waterPriceInput?.value),
+        parking_mode: parkingMode,
+        parking_price: parkingMode === 'paid' ? parseVnd(parkingPriceInput?.value) : 0,
+        wifi_mode: wifiMode,
+        wifi_price: wifiMode === 'paid' ? parseVnd(wifiPriceInput?.value) : 0,
+        trash_mode: trashMode,
+        trash_price: trashMode === 'paid' ? parseVnd(trashPriceInput?.value) : 0,
+        other_fees: otherFees
+          .filter((item) => item.name.trim().length > 0 || parseVnd(item.amount) !== null)
+          .map((item) => ({
+            name: item.name.trim(),
+            amount: parseVnd(item.amount) ?? 0,
+            unit: item.unit.trim() || 'đ/tháng',
+          })),
+      };
+    }
+
+    function clearErrors() {
+      formEl.querySelectorAll<HTMLElement>('[data-error-for]').forEach((el) => {
+        el.innerHTML = '';
+        el.hidden = true;
+      });
+      formEl.querySelectorAll<HTMLElement>('[data-wrap-for]').forEach((el) => {
+        el.classList.remove('error');
+      });
+      if (formErrorEl) {
+        formErrorEl.textContent = '';
+        formErrorEl.hidden = true;
+      }
+    }
+
+    function setFieldError(key: string, message: string) {
+      const errEl = formEl.querySelector<HTMLElement>(`[data-error-for="${key}"]`);
+      const wrapEl = formEl.querySelector<HTMLElement>(`[data-wrap-for="${key}"]`);
+      if (wrapEl) {
+        wrapEl.classList.add('error');
+      }
+      if (errEl) {
+        errEl.innerHTML =
+          '<svg class="ic ic-xs post-err-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+          '<circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/></svg>' +
+          `<span>${message.replace(/</g, '&lt;')}</span>`;
+        errEl.hidden = false;
+      }
+    }
+
+    function showFieldErrors(fieldErrors: Record<string, string>, fallbackMessage: string) {
+      let shown = false;
+      for (const [key, msg] of Object.entries(fieldErrors)) {
+        const errEl = formEl.querySelector<HTMLElement>(`[data-error-for="${key}"]`);
+        if (errEl) {
+          setFieldError(key, msg);
+          shown = true;
+        }
+      }
+      if (!shown && formErrorEl) {
+        formErrorEl.textContent = fallbackMessage;
+        formErrorEl.hidden = false;
+      }
+    }
+
+    async function saveStep3(autosave: boolean) {
+      if (autosave && statusEl) {
+        statusEl.textContent = 'Đang lưu...';
+      }
+      try {
+        const res = await fetch(`/api/v1/landlord/listings/${encodeURIComponent(draftId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ step: 3, autosave, data: collectPayload() }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          error?: { message_vi?: string; field_errors?: Record<string, string> };
+          draft?: unknown;
+        };
+        if (!res.ok) {
+          if (autosave && statusEl) statusEl.textContent = 'Chưa lưu được';
+          return { ok: false, error: json.error };
+        }
+        if (statusEl) {
+          statusEl.textContent = 'Đã lưu nháp';
+        }
+        return { ok: true, draft: json.draft };
+      } catch {
+        if (autosave && statusEl) statusEl.textContent = 'Lỗi mạng khi lưu';
+        return {
+          ok: false,
+          error: { message_vi: 'Không thể kết nối máy chủ. Vui lòng thử lại.' },
+        };
+      }
+    }
+
+    function scheduleAutosave() {
+      updateEstimate();
+      updateNextButtonVisual();
+      if (autosaveTimer !== null) window.clearTimeout(autosaveTimer);
+      autosaveTimer = window.setTimeout(() => {
+        autosaveTimer = null;
+        void saveStep3(true);
+      }, 650);
+    }
+
+    function renderOtherFees() {
+      if (!otherFeesList) return;
+      otherFeesList.innerHTML = '';
+      otherFees.forEach((fee, idx) => {
+        const row = document.createElement('div');
+        row.className = 'post-other-fee-row';
+
+        const nameWrap = document.createElement('div');
+        nameWrap.className = 'input post-input-wrap post-other-fee-name';
+        const nameInput = document.createElement('input');
+        nameInput.type = 'text';
+        nameInput.className = 'post-native-input';
+        nameInput.placeholder = 'Tên phí (vd: Dịch vụ)';
+        nameInput.value = fee.name;
+        nameInput.maxLength = 60;
+        nameInput.addEventListener('input', () => {
+          otherFees[idx]!.name = nameInput.value;
+          scheduleAutosave();
+        });
+        nameWrap.appendChild(nameInput);
+
+        const amtWrap = document.createElement('div');
+        amtWrap.className = 'input post-input-wrap post-other-fee-amt';
+        const amtInput = document.createElement('input');
+        amtInput.type = 'text';
+        amtInput.inputMode = 'numeric';
+        amtInput.className = 'post-native-input';
+        amtInput.placeholder = 'Số tiền';
+        amtInput.value = fee.amount;
+        amtInput.addEventListener('input', () => {
+          otherFees[idx]!.amount = amtInput.value;
+          scheduleAutosave();
+        });
+        amtInput.addEventListener('blur', () => {
+          const parsed = parseVnd(amtInput.value);
+          if (parsed !== null) {
+            amtInput.value = formatVnd(parsed);
+            otherFees[idx]!.amount = amtInput.value;
+          }
+        });
+        const unitSpan = document.createElement('span');
+        unitSpan.className = 'suffix';
+        unitSpan.textContent = fee.unit || 'đ/tháng';
+        amtWrap.appendChild(amtInput);
+        amtWrap.appendChild(unitSpan);
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'iconbtn post-other-fee-rm';
+        rmBtn.setAttribute('aria-label', 'Xóa khoản phí');
+        rmBtn.textContent = '×';
+        rmBtn.addEventListener('click', () => {
+          otherFees.splice(idx, 1);
+          renderOtherFees();
+          scheduleAutosave();
+        });
+
+        row.appendChild(nameWrap);
+        row.appendChild(amtWrap);
+        row.appendChild(rmBtn);
+        otherFeesList.appendChild(row);
+      });
+    }
+
+    addOtherFeeBtn?.addEventListener('click', () => {
+      if (otherFees.length >= 10) return;
+      otherFees.push({ name: '', amount: '', unit: 'đ/tháng' });
+      renderOtherFees();
+    });
+
+    elecButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.elecMode ?? 'per_kwh';
+        elecButtons.forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        if (elecSuffixEl) {
+          elecSuffixEl.textContent = btn.dataset.suffix ?? 'đ/kWh';
+        }
+        if (elecPriceWrap) {
+          elecPriceWrap.hidden = mode === 'state';
+        }
+        if (elecStateHelp) {
+          elecStateHelp.hidden = mode !== 'state';
+        }
+        scheduleAutosave();
+      });
+    });
+
+    waterButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        waterButtons.forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        if (waterSuffixEl) {
+          waterSuffixEl.textContent = btn.dataset.suffix ?? 'đ/người/tháng';
+        }
+        scheduleAutosave();
+      });
+    });
+
+    wifiSwitch?.addEventListener('click', () => {
+      const nextOn = !wifiSwitch.classList.contains('on');
+      wifiSwitch.classList.toggle('on', nextOn);
+      wifiSwitch.setAttribute('aria-checked', nextOn ? 'true' : 'false');
+      if (wifiPriceWrap) {
+        wifiPriceWrap.hidden = nextOn;
+      }
+      scheduleAutosave();
+    });
+
+    const currencyInputs = [
+      priceInput,
+      depositInput,
+      elecPriceInput,
+      waterPriceInput,
+      parkingPriceInput,
+      wifiPriceInput,
+      trashPriceInput,
+    ];
+
+    currencyInputs.forEach((input) => {
+      if (!input) return;
+      input.addEventListener('input', () => {
+        const wrap = input.closest<HTMLElement>('[data-wrap-for]');
+        if (wrap) {
+          wrap.classList.remove('error');
+          const key = wrap.dataset.wrapFor;
+          if (key) {
+            const errEl = formEl.querySelector<HTMLElement>(`[data-error-for="${key}"]`);
+            if (errEl) {
+              errEl.innerHTML = '';
+              errEl.hidden = true;
+            }
+          }
+        }
+        scheduleAutosave();
+      });
+      input.addEventListener('blur', () => {
+        const parsed = parseVnd(input.value);
+        if (parsed !== null) {
+          input.value = formatVnd(parsed);
+        }
+      });
+    });
+
+    renderOtherFees();
+    updateEstimate();
+    updateNextButtonVisual();
+
+    formEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (isSubmitting) return;
+      if (autosaveTimer !== null) {
+        window.clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+      }
+      clearErrors();
+      isSubmitting = true;
+      if (nextBtn) nextBtn.disabled = true;
+
+      const result = await saveStep3(false);
+      isSubmitting = false;
+      if (nextBtn) nextBtn.disabled = false;
+
+      if (!result.ok) {
+        showFieldErrors(
+          result.error?.field_errors ?? {},
+          result.error?.message_vi ?? 'Vui lòng kiểm tra lại chi phí hằng tháng.'
+        );
+        const firstErrWrap = formEl.querySelector<HTMLElement>('.input.error input');
+        firstErrWrap?.focus();
+        return;
+      }
+
+      window.location.href = `/chu-nha/dang-tin/${encodeURIComponent(draftId)}/4`;
+    });
+  }
+</script>
+
+<script>
+  import { formatPhoneDisplay } from '@/lib/contact-routing';
+  import { processImageFile } from '@/lib/photo-client';
+  import {
+    isPhotoCapturedWithinDays,
+    PHOTO_MAX_COUNT,
+    PHOTO_MIN_COUNT,
+    PHOTO_VARIANTS,
+    type DraftPhotoDto,
+  } from '@/lib/photo-pipeline';
+
+  const pageEl = document.querySelector<HTMLElement>('.post-page');
+  const step4Form = document.getElementById('post-step4-form') as HTMLFormElement | null;
+
+  if (pageEl && step4Form) {
+    const draftId = pageEl.dataset.draftId ?? '';
+    const statusEl = document.getElementById('post-autosave-status');
+    const fileInput = document.getElementById('post-photo-input') as HTMLInputElement | null;
+    const gridEl = document.getElementById('post-photos-grid');
+    const addBtn = document.getElementById('post-photo-add-btn') as HTMLButtonElement | null;
+    const manualDatesEl = document.getElementById('post-manual-dates');
+    const videoBtn = document.getElementById('post-video-btn');
+    const videoNote = document.getElementById('post-video-note');
+    const checkCount = document.getElementById('post-check-count');
+    const checkRooms = document.getElementById('post-check-rooms');
+    const errorEl = document.getElementById('post-step4-error');
+    const nextBtn = document.getElementById('post-step4-next-btn') as HTMLButtonElement | null;
+
+    let photos: DraftPhotoDto[] = [];
+    try {
+      const raw = step4Form.dataset.initialPhotos;
+      if (raw) photos = JSON.parse(raw) as DraftPhotoDto[];
+    } catch {
+      photos = [];
+    }
+
+    let uploadingCount = 0;
+
+    function setError(msg: string) {
+      if (!errorEl) return;
+      if (!msg) {
+        errorEl.textContent = '';
+        errorEl.hidden = true;
+      } else {
+        errorEl.textContent = msg;
+        errorEl.hidden = false;
+      }
+    }
+
+    function setStatus(text: string) {
+      if (statusEl) statusEl.textContent = text;
+    }
+
+    function unixToDateInput(sec: number): string {
+      const d = new Date(sec * 1000 + 7 * 60 * 60 * 1000);
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const day = String(d.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function dateInputToUnix(val: string): number | null {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val.trim());
+      if (!m) return null;
+      const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 5, 0, 0);
+      return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+    }
+
+    function updateChecklist() {
+      const recentCount = photos.filter((p) => isPhotoCapturedWithinDays(p.captured_at)).length;
+      const enoughRecent =
+        photos.length >= PHOTO_MIN_COUNT && recentCount >= Math.ceil(photos.length / 2);
+      checkCount?.classList.toggle('on', enoughRecent);
+      checkRooms?.classList.toggle('on', photos.length >= 3);
+      if (addBtn) {
+        addBtn.disabled = photos.length + uploadingCount >= PHOTO_MAX_COUNT;
+      }
+    }
+
+    function renderManualDatePrompts() {
+      if (!manualDatesEl) return;
+      const manualPhotos = photos.filter((p) => p.captured_at_source === 'manual');
+      manualDatesEl.innerHTML = '';
+      if (manualPhotos.length === 0) return;
+
+      const row = document.createElement('div');
+      row.className = 'post-manual-date-row';
+      row.innerHTML = `
+        <span>${manualPhotos.length} ảnh không có thông tin ngày chụp</span>
+        <label class="post-manual-date-lbl">
+          Ngày chụp các ảnh không có thông tin ngày
+          <input type="date" class="post-manual-date-input" aria-label="Ngày chụp các ảnh không có thông tin ngày" value="${unixToDateInput(Math.floor(Date.now() / 1000))}" />
+        </label>
+      `;
+      const input = row.querySelector<HTMLInputElement>('input');
+      input?.addEventListener('change', async () => {
+        const ts = dateInputToUnix(input.value);
+        if (!ts) return;
+        setStatus('Đang lưu...');
+        try {
+          let failed = 0;
+          for (const photo of photos.filter((p) => p.captured_at_source === 'manual')) {
+            const res = await fetch(
+              `/api/v1/landlord/listings/${encodeURIComponent(draftId)}/photos/${encodeURIComponent(photo.id)}`,
+              {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ captured_at: ts, captured_at_source: 'manual' }),
+              }
+            );
+            const data = (await res.json()) as { ok?: boolean; photos?: DraftPhotoDto[] };
+            if (res.ok && data.photos) {
+              photos = data.photos;
+            } else {
+              failed += 1;
+            }
+          }
+          updateChecklist();
+          setStatus(failed > 0 ? 'Chưa lưu được' : 'Đã lưu nháp');
+        } catch {
+          setStatus('Chưa lưu được');
+        }
+      });
+      manualDatesEl.appendChild(row);
+    }
+
+    function createPhotoTile(photo: DraftPhotoDto): HTMLElement {
+      const tile = document.createElement('div');
+      tile.className = 'post-photo-tile';
+      tile.dataset.photoId = photo.id;
+
+      const img = document.createElement('img');
+      img.className = 'post-photo-img';
+      img.src = photo.url_480;
+      img.alt = photo.alt ?? 'Ảnh phòng trọ';
+      img.width = photo.width;
+      img.height = photo.height;
+      img.loading = 'lazy';
+      tile.appendChild(img);
+
+      if (photo.is_cover) {
+        const badge = document.createElement('span');
+        badge.className = 'badge post-photo-cover-badge';
+        badge.textContent = 'Ảnh bìa';
+        tile.appendChild(badge);
+      } else {
+        const coverBtn = document.createElement('button');
+        coverBtn.type = 'button';
+        coverBtn.className = 'post-photo-set-cover';
+        coverBtn.dataset.action = 'set-cover';
+        coverBtn.dataset.photoId = photo.id;
+        coverBtn.textContent = 'Đặt làm bìa';
+        tile.appendChild(coverBtn);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'post-photo-del';
+      delBtn.setAttribute('aria-label', 'Xóa ảnh');
+      delBtn.dataset.action = 'delete-photo';
+      delBtn.dataset.photoId = photo.id;
+      delBtn.innerHTML = `<span class="post-photo-del-circle"><svg class="ic ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 6L6 18M6 6l12 12"/></svg></span>`;
+      tile.appendChild(delBtn);
+
+      return tile;
+    }
+
+    function createUploadingTile(previewUrl: string): {
+      tile: HTMLElement;
+      setPercent: (pct: number) => void;
+    } {
+      const tile = document.createElement('div');
+      tile.className = 'post-photo-tile uploading';
+      tile.innerHTML = `
+        <img class="post-photo-img" src="${previewUrl}" alt="Đang tải ảnh" />
+        <div class="post-photo-progress">
+          <div class="post-photo-progress-lbl num">Đang tải 10%</div>
+          <div class="post-photo-progress-track">
+            <div class="post-photo-progress-fill" style="width:10%"></div>
+          </div>
+        </div>
+      `;
+      const lbl = tile.querySelector<HTMLElement>('.post-photo-progress-lbl');
+      const fill = tile.querySelector<HTMLElement>('.post-photo-progress-fill');
+      return {
+        tile,
+        setPercent(pct: number) {
+          const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+          if (lbl) lbl.textContent = `Đang tải ${clamped}%`;
+          if (fill) fill.style.width = `${clamped}%`;
+        },
+      };
+    }
+
+    function renderGrid() {
+      if (!gridEl || !addBtn) return;
+      const existingTiles = gridEl.querySelectorAll('.post-photo-tile:not(.uploading)');
+      existingTiles.forEach((el) => el.remove());
+
+      const uploadingTiles = Array.from(gridEl.querySelectorAll('.post-photo-tile.uploading'));
+      const insertBeforeEl = uploadingTiles[0] ?? addBtn;
+      for (const photo of photos) {
+        gridEl.insertBefore(createPhotoTile(photo), insertBeforeEl);
+      }
+      updateChecklist();
+      renderManualDatePrompts();
+    }
+
+    async function uploadSingleFile(file: File) {
+      if (photos.length + uploadingCount >= PHOTO_MAX_COUNT) {
+        setError(`Mỗi tin đăng chỉ được tải tối đa ${PHOTO_MAX_COUNT} ảnh.`);
+        return;
+      }
+
+      uploadingCount += 1;
+      updateChecklist();
+      const previewUrl = URL.createObjectURL(file);
+      const { tile, setPercent } = createUploadingTile(previewUrl);
+      if (gridEl && addBtn) {
+        gridEl.insertBefore(tile, addBtn);
+      }
+
+      try {
+        setStatus('Đang xử lý ảnh...');
+        const processed = await processImageFile(file);
+        setPercent(25);
+
+        const signRes = await fetch('/api/v1/uploads/sign', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ listing_id: draftId }),
+        });
+        const signData = (await signRes.json()) as {
+          ok?: boolean;
+          photo_id?: string;
+          r2_key_base?: string;
+          uploads?: Record<string, { url: string }>;
+          error?: { message_vi?: string };
+        };
+        if (!signRes.ok || !signData.photo_id || !signData.r2_key_base || !signData.uploads) {
+          throw new Error(signData.error?.message_vi ?? 'Không thể tạo phiên tải ảnh.');
+        }
+
+        let completed = 0;
+        for (const variant of PHOTO_VARIANTS) {
+          const target = signData.uploads[variant];
+          const blob = processed.blobs[variant];
+          if (!target) {
+            throw new Error('Thiếu đường dẫn tải ảnh.');
+          }
+          const putRes = await fetch(target.url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'image/webp' },
+            body: blob,
+          });
+          if (!putRes.ok) {
+            const errBody = (await putRes.json().catch(() => ({}))) as {
+              error?: { message_vi?: string };
+            };
+            throw new Error(errBody.error?.message_vi ?? 'Tải ảnh lên thất bại.');
+          }
+          completed += 1;
+          setPercent(25 + Math.round((completed / PHOTO_VARIANTS.length) * 65));
+        }
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const regRes = await fetch(
+          `/api/v1/landlord/listings/${encodeURIComponent(draftId)}/photos`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              photo_id: signData.photo_id,
+              r2_key_base: signData.r2_key_base,
+              width: processed.width,
+              height: processed.height,
+              captured_at: processed.exifCapturedAt ?? nowSec,
+              captured_at_source: processed.exifCapturedAt ? 'exif' : 'manual',
+              dhash: processed.dhash,
+            }),
+          }
+        );
+        const regData = (await regRes.json()) as {
+          ok?: boolean;
+          photos?: DraftPhotoDto[];
+          error?: { message_vi?: string };
+        };
+        if (!regRes.ok || !regData.photos) {
+          throw new Error(regData.error?.message_vi ?? 'Không thể lưu thông tin ảnh.');
+        }
+
+        setPercent(100);
+        photos = regData.photos;
+        setStatus('Đã lưu nháp');
+        setError('');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Tải ảnh thất bại. Vui lòng thử lại.';
+        setError(msg);
+        setStatus('Chưa lưu được');
+      } finally {
+        uploadingCount = Math.max(0, uploadingCount - 1);
+        tile.remove();
+        URL.revokeObjectURL(previewUrl);
+        renderGrid();
+      }
+    }
+
+    addBtn?.addEventListener('click', () => {
+      setError('');
+      fileInput?.click();
+    });
+
+    fileInput?.addEventListener('change', async () => {
+      const files = Array.from(fileInput.files ?? []);
+      fileInput.value = '';
+      for (const file of files) {
+        await uploadSingleFile(file);
+      }
+    });
+
+    gridEl?.addEventListener('click', async (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-action]');
+      if (!target) return;
+      const action = target.dataset.action;
+      const photoId = target.dataset.photoId;
+      if (!photoId) return;
+
+      if (action === 'delete-photo') {
+        setStatus('Đang xóa...');
+        try {
+          const res = await fetch(
+            `/api/v1/landlord/listings/${encodeURIComponent(draftId)}/photos/${encodeURIComponent(photoId)}`,
+            { method: 'DELETE' }
+          );
+          const data = (await res.json()) as { ok?: boolean; photos?: DraftPhotoDto[] };
+          if (res.ok && data.photos) {
+            photos = data.photos;
+            renderGrid();
+            setStatus('Đã lưu nháp');
+          }
+        } catch {
+          setStatus('Chưa lưu được');
+        }
+      } else if (action === 'set-cover') {
+        setStatus('Đang cập nhật...');
+        try {
+          const orderedIds = [photoId, ...photos.map((p) => p.id).filter((id) => id !== photoId)];
+          const res = await fetch(
+            `/api/v1/landlord/listings/${encodeURIComponent(draftId)}/photos`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ photo_ids: orderedIds, cover_photo_id: photoId }),
+            }
+          );
+          const data = (await res.json()) as { ok?: boolean; photos?: DraftPhotoDto[] };
+          if (res.ok && data.photos) {
+            photos = data.photos;
+            renderGrid();
+            setStatus('Đã lưu nháp');
+          }
+        } catch {
+          setStatus('Chưa lưu được');
+        }
+      }
+    });
+
+    videoBtn?.addEventListener('click', () => {
+      if (videoNote) videoNote.hidden = !videoNote.hidden;
+    });
+
+    step4Form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (uploadingCount > 0) {
+        setError('Vui lòng chờ ảnh tải lên hoàn tất.');
+        return;
+      }
+      if (photos.length < PHOTO_MIN_COUNT) {
+        setError(`Vui lòng tải lên ít nhất ${PHOTO_MIN_COUNT} ảnh phòng thật để tiếp tục.`);
+        return;
+      }
+      if (nextBtn) nextBtn.disabled = true;
+      window.location.href = `/chu-nha/dang-tin/${encodeURIComponent(draftId)}/5`;
+    });
+
+    renderManualDatePrompts();
+    updateChecklist();
+  }
+
+  // Step 5: review, private verification uploads, and submit
+  const step5Page = document.querySelector<HTMLElement>('.post-page');
+  const step5Form = document.getElementById('post-step5-form') as HTMLFormElement | null;
+  if (step5Page && step5Form) {
+    const draftId = step5Page.dataset.draftId ?? '';
+    const commitCheckbox = document.getElementById('post-commit-checkbox') as HTMLInputElement | null;
+    const errorEl = document.getElementById('post-step5-error');
+    const successEl = document.getElementById('post-submit-success');
+    const submitBtn = document.getElementById('post-step5-submit-btn') as HTMLButtonElement | null;
+
+    function setStep5Error(msg: string) {
+      if (!errorEl) return;
+      if (!msg) {
+        errorEl.textContent = '';
+        errorEl.hidden = true;
+      } else {
+        errorEl.textContent = msg;
+        errorEl.hidden = false;
+      }
+    }
+
+    step5Form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setStep5Error('');
+
+      if (!commitCheckbox?.checked) {
+        setStep5Error(
+          'Vui lòng tick xác nhận cam kết thông tin và ảnh là thật trước khi gửi duyệt.'
+        );
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Đang gửi…';
+      }
+
+      try {
+        const res = await fetch(`/api/v1/landlord/listings/${encodeURIComponent(draftId)}/submit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ committed: true }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: { code?: string; message_vi?: string };
+        };
+
+        if (!res.ok) {
+          setStep5Error(data.error?.message_vi ?? 'Không thể gửi duyệt tin. Vui lòng kiểm tra lại.');
+          if (data.error?.code === 'PHONE_VERIFICATION_REQUIRED') {
+            window.dispatchEvent(new CustomEvent('ptc:open-phone-verify'));
+          }
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Gửi duyệt tin';
+          }
+          return;
+        }
+
+        if (successEl) successEl.hidden = false;
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Đã gửi duyệt';
+        }
+      } catch {
+        setStep5Error('Lỗi kết nối. Vui lòng thử lại.');
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Gửi duyệt tin';
+        }
+      }
+    });
+
+    // Open the verify sheet proactively when the server says the phone is unverified.
+    document.getElementById('post-open-phone-verify')?.addEventListener('click', () => {
+      window.dispatchEvent(new CustomEvent('ptc:open-phone-verify'));
+    });
+
+    // After successful verification (incl. account merge), update the contact
+    // row with the newly verified number, then automatically retry the submit
+    // with the same draft.
+    window.addEventListener('ptc:phone-verified', () => {
+      if (errorEl) errorEl.hidden = true;
+      const contactSub = document.getElementById('post-review-contact-sub');
+      if (contactSub) {
+        fetch('/api/v1/me', { credentials: 'same-origin' })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: unknown) => {
+            const user =
+              data && typeof data === 'object' && 'user' in data ? data.user : null;
+            const phone =
+              user && typeof user === 'object' && 'phone_e164' in user
+                ? user.phone_e164
+                : null;
+            if (typeof phone === 'string' && phone) {
+              contactSub.textContent = `${formatPhoneDisplay(phone)} · ${contactSub.dataset.contactName ?? 'Chủ nhà'}`;
+            }
+          })
+          .catch(() => {});
+      }
+      step5Form.requestSubmit();
+    });
+  }
+</script>

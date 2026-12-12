@@ -1,0 +1,166 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import Icon from '@/components/Icon.astro';
+import TopBar from '@/components/ui/TopBar.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import Footer from '@/components/ui/Footer.astro';
+import Button from '@/components/ui/Button.astro';
+import Chip from '@/components/ui/Chip.astro';
+import Segmented from '@/components/ui/Segmented.astro';
+import Switch from '@/components/ui/Switch.astro';
+import Badge from '@/components/ui/Badge.astro';
+import Card from '@/components/ui/Card.astro';
+import Field from '@/components/ui/Field.astro';
+import Sheet from '@/components/ui/Sheet.astro';
+
+if (!import.meta.env.DEV) {
+  return new Response(null, { status: 404 });
+}
+---
+
+<BaseLayout title="UI Gallery — phongtrohcm.com" hasTabBar>
+  <TopBar />
+
+  <main class="wrap" style="max-width: 960px; margin: 0 auto; padding-top: var(--s6);">
+    <div class="largetitle" style="padding-left: 0; padding-right: 0;">
+      <h1>UI Gallery</h1>
+      <p class="t-callout muted" style="margin-top: var(--s1);">
+        Hệ thống thiết kế phongtrohcm.com (dev only)
+      </p>
+    </div>
+
+    <section class="section" style="padding-left: 0; padding-right: 0;">
+      <div class="section-head">
+        <h2 class="t-title2">Buttons</h2>
+      </div>
+      <Card>
+        <div class="row" style="flex-wrap: wrap; gap: var(--s3);">
+          <Button variant="primary">Đặt lịch xem phòng</Button>
+          <Button variant="tonal">Lưu tin</Button>
+          <Button variant="outline">Bộ lọc</Button>
+          <Button variant="ghost">Xem tất cả</Button>
+          <Button variant="zalo">
+            <Icon name="message-circle" size="sm" />
+            Nhắn Zalo
+          </Button>
+          <Button variant="primary" size="sm">Nút nhỏ 44px</Button>
+          <Button variant="primary" disabled>Vô hiệu hóa</Button>
+        </div>
+      </Card>
+    </section>
+
+    <section class="section" style="padding-left: 0; padding-right: 0;">
+      <div class="section-head">
+        <h2 class="t-title2">Chips &amp; Segmented</h2>
+      </div>
+      <Card class="stack">
+        <div class="chips" style="flex-wrap: wrap;">
+          <Chip active count={42}>Bình Thạnh</Chip>
+          <Chip count={28}>Quận 7</Chip>
+          <Chip soft>Gần ĐH Bách Khoa</Chip>
+          <Chip>Dưới 4 triệu</Chip>
+        </div>
+        <div>
+          <Segmented
+            name="search-mode"
+            activeValue="area"
+            options={[
+              { value: 'area', label: 'Theo khu vực' },
+              { value: 'school', label: 'Gần trường' },
+            ]}
+          />
+        </div>
+      </Card>
+    </section>
+
+    <section class="section" style="padding-left: 0; padding-right: 0;">
+      <div class="section-head">
+        <h2 class="t-title2">Badges</h2>
+      </div>
+      <Card>
+        <div class="row" style="flex-wrap: wrap; gap: var(--s2);">
+          <Badge variant="managed" icon="shield-check">Do phongtrohcm.com quản lý</Badge>
+          <Badge variant="managed" icon="shield-check">Do phongtrohcm.com quản lý</Badge>
+          <Badge variant="ok" icon="check">Còn phòng</Badge>
+          <Badge variant="warn" icon="alert-triangle">Cần xác nhận</Badge>
+          <Badge variant="danger">Đã ẩn</Badge>
+          <Badge variant="neutral">Cơ bản</Badge>
+        </div>
+      </Card>
+    </section>
+
+    <section class="section" style="padding-left: 0; padding-right: 0;">
+      <div class="section-head">
+        <h2 class="t-title2">Switch &amp; Fields</h2>
+      </div>
+      <Card class="stack">
+        <Switch
+          id="verified-only"
+          label="Chỉ phòng đã xác minh"
+          description="Hiển thị phòng đã kiểm tra thông tin và ảnh mới"
+          checked
+        />
+        <div class="hr" style="margin: var(--s3) 0;"></div>
+        <Field
+          id="demo-phone"
+          label="Số điện thoại"
+          type="tel"
+          placeholder="0976 701 703"
+          hint="Dùng để xác nhận lịch xem phòng"
+          required
+        />
+        <Field
+          id="demo-error"
+          label="Giá thuê hàng tháng"
+          type="number"
+          value="0"
+          error="Vui lòng nhập giá thuê hợp lệ"
+        />
+      </Card>
+    </section>
+
+    <section class="section" style="padding-left: 0; padding-right: 0;">
+      <div class="section-head">
+        <h2 class="t-title2">Bottom Sheet</h2>
+      </div>
+      <Card>
+        <Button variant="outline" class="js-open-sheet" data-sheet-open="demo-sheet">
+          Mở Bottom Sheet
+        </Button>
+      </Card>
+    </section>
+  </main>
+
+  <Sheet id="demo-sheet" title="Bộ lọc tìm phòng">
+    <p class="t-callout muted" style="margin-bottom: var(--s4);">
+      Chọn mức giá và tiện ích phù hợp nhu cầu của bạn.
+    </p>
+    <Button variant="primary" block data-sheet-close="demo-sheet">Áp dụng bộ lọc</Button>
+  </Sheet>
+
+  <Footer />
+  <TabBar active="search" />
+
+  <script>
+    document.querySelectorAll('[data-sheet-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-sheet-open');
+        const backdrop = document.getElementById(`${id}-backdrop`);
+        if (backdrop) {
+          backdrop.classList.add('open');
+          backdrop.setAttribute('aria-hidden', 'false');
+        }
+      });
+    });
+    document.querySelectorAll('[data-sheet-close]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-sheet-close');
+        const backdrop = document.getElementById(`${id}-backdrop`);
+        if (backdrop) {
+          backdrop.classList.remove('open');
+          backdrop.setAttribute('aria-hidden', 'true');
+        }
+      });
+    });
+  </script>
+</BaseLayout>

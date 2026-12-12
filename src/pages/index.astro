@@ -1,0 +1,1081 @@
+---
+import Icon from '@/components/Icon.astro';
+import ListingCard from '@/components/ListingCard.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import Segmented from '@/components/ui/Segmented.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import TopBar from '@/components/ui/TopBar.astro';
+import { createDb } from '@/db';
+import {
+  formatVnd,
+  getHomeAreaCounts,
+  getHomeSchools,
+  listActivePublicListings,
+  listingHref,
+  type HomeAreaCount,
+  type HomeSchoolItem,
+  type PublicListingSummary,
+} from '@/db/public-listings';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import {
+  abbreviateWardName,
+  areaCollectionHref,
+  DESKTOP_DEFAULT_PRICE_RANGE,
+  estimateMonthlyTrieu,
+  formatCaptureDate,
+  formatPhotoDateLabel,
+  formatCardCosts,
+  MOBILE_AREA_CHIP_SLUGS,
+  PRICE_RANGE_OPTIONS,
+  schoolCollectionHref,
+} from '@/lib/home-helpers';
+import { buildMediaImgProps } from '@/lib/media';
+import { buildHomeMeta } from '@/lib/seo';
+
+const appEnv = Astro.locals.runtime?.env?.APP_ENV ?? 'staging';
+const includeDemo = appEnv !== 'production';
+
+let activeListings: PublicListingSummary[] = [];
+let areaCounts: HomeAreaCount[] = [];
+let featuredSchools: HomeSchoolItem[] = [];
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (d1) {
+  try {
+    const db = createDb(d1);
+    [activeListings, areaCounts, featuredSchools] = await Promise.all([
+      listActivePublicListings(db, { includeDemo, limit: 8 }),
+      getHomeAreaCounts(db, { includeDemo }),
+      getHomeSchools(db),
+    ]);
+  } catch {
+    activeListings = [];
+    areaCounts = [];
+    featuredSchools = [];
+  }
+}
+
+const verifiedListings = activeListings.slice(0, 4);
+const areaBySlug = new Map(areaCounts.map((a) => [a.slug, a]));
+const mobileAreaChips = MOBILE_AREA_CHIP_SLUGS.map((slug) => areaBySlug.get(slug)).filter(
+  (a): a is HomeAreaCount => Boolean(a)
+);
+
+// Pick hero featured listing for desktop (prefer studio/room-2 like the design, else first with cover)
+const heroListing =
+  activeListings.find((l) => l.type === 'chung-cu-mini' && l.cover_key) ??
+  activeListings.find((l) => l.cover_key) ??
+  activeListings[0] ??
+  null;
+
+const heroCaptureDate = heroListing ? formatCaptureDate(heroListing.cover_captured_at) : null;
+const heroCaptureLabel = heroCaptureDate
+  ? formatPhotoDateLabel(heroListing?.cover_source, heroCaptureDate, false)
+  : null;
+const heroCosts = heroListing?.costs ? formatCardCosts(heroListing.costs) : null;
+const heroEstimate = heroListing
+  ? estimateMonthlyTrieu(heroListing.price_month, heroListing.costs)
+  : null;
+
+// Mobile "Mới cập nhật ở {area}" section — pick a real area with listings
+const highlightArea = areaCounts.find((a) => a.count > 0) ?? null;
+const highlightAreaListing = highlightArea
+  ? (activeListings.find(
+      (l) => l.area_slug === highlightArea.slug && !verifiedListings.slice(0, 2).some((v) => v.id === l.id)
+    ) ??
+    activeListings.find((l) => l.area_slug === highlightArea.slug) ??
+    null)
+  : null;
+
+const heroImg = heroListing?.cover_key
+  ? buildMediaImgProps({
+      r2KeyBase: heroListing.cover_key,
+      width: heroListing.cover_width ?? 1152,
+      height: heroListing.cover_height ?? 864,
+      priority: true,
+      sizes: '(max-width: 1023px) 100vw, 560px',
+    })
+  : null;
+const preloadImage = heroImg?.src ?? null;
+const preloadImageSrcset = heroImg?.srcset ?? null;
+const preloadImageSizes = heroImg?.sizes ?? null;
+
+const searchLookupJson = JSON.stringify({
+  areas: areaCounts.map((a) => ({ slug: a.slug, name: a.name })),
+  schools: featuredSchools.map((s) => ({
+    slug: s.slug,
+    name: s.name,
+    short_name: s.short_name,
+  })),
+});
+
+const quickFilters = [
+  { label: 'Phòng gần Hutech', href: schoolCollectionHref('dai-hoc-cong-nghe-tphcm-hutech') },
+  { label: 'Bình Thạnh dưới 4 triệu', href: areaCollectionHref('binh-thanh', { gia: 'duoi-4' }) },
+  { label: 'Có gác, Gò Vấp', href: areaCollectionHref('go-vap', { loai: 'co-gac' }) },
+  { label: 'Studio Quận 10', href: areaCollectionHref('quan-10', { loai: 'chung-cu-mini' }) },
+  { label: 'Kinh nghiệm thuê trọ', href: '/cam-nang' },
+];
+const homeMeta = buildHomeMeta();
+---
+
+<BaseLayout
+  title={homeMeta.title}
+  description={homeMeta.description}
+  hasTabBar
+  preloadImage={preloadImage}
+  preloadImageSrcset={preloadImageSrcset}
+  preloadImageSizes={preloadImageSizes}
+>
+  <div class="mobile-only">
+    <TopBar />
+  </div>
+
+  <DesktopHeader active="home" />
+
+  <main>
+    <!-- Hero -->
+    <section class="home-hero">
+      <div class="home-hero-inner">
+        <div class="home-hero-copy">
+          <h1 class="home-hero-h1">
+            Phòng trọ thật, giá rõ,<br />xem rồi mới cọc.
+          </h1>
+          <p class="home-hero-sub mobile-only t-callout muted">
+            Tin được kiểm tra trước khi hiện. Mọi chi phí ghi rõ từ đầu, toàn TP.HCM.
+          </p>
+          <p class="home-hero-sub desktop-only muted">
+            Mỗi tin được kiểm tra trước khi hiện. Điện, nước, xe, wifi, rác ghi rõ từ đầu. Đặt lịch
+            xem miễn phí ở toàn TP.HCM.
+          </p>
+
+          <!-- Mobile search form -->
+          <form class="mobile-only home-mobile-search" data-home-search="mobile" novalidate>
+            <input type="hidden" name="mode" value="area" />
+            <div style="margin-top: 20px">
+              <Segmented
+                name="home-search-mode"
+                activeValue="area"
+                options={[
+                  { value: 'area', label: 'Theo khu vực' },
+                  { value: 'school', label: 'Gần trường' },
+                ]}
+              />
+            </div>
+
+            <label class="input home-input-wrap" style="margin-top: 12px">
+              <Icon name="search" class="subtle" />
+              <input
+                type="search"
+                name="q"
+                class="home-native-input"
+                placeholder="Quận, phường hoặc tên đường"
+                aria-label="Tìm theo khu vực hoặc trường"
+                autocomplete="off"
+               spellcheck="false"/>
+            </label>
+
+            <label class="input home-input-wrap" style="margin-top: 8px">
+              <Icon name="banknote" class="subtle" />
+              <select name="price" class="home-native-select" aria-label="Chọn mức giá thuê">
+                {
+                  PRICE_RANGE_OPTIONS.map((opt) => (
+                    <option value={opt.value}>{opt.label}</option>
+                  ))
+                }
+              </select>
+              <span class="suffix" aria-hidden="true">
+                <Icon name="chevron-down" size="sm" />
+              </span>
+            </label>
+
+            <button type="submit" class="btn btn-primary btn-block" style="margin-top: 12px">
+              Tìm phòng
+            </button>
+          </form>
+
+          <!-- Mobile district chips -->
+          {
+            mobileAreaChips.length > 0 && (
+              <div class="chips scroll mobile-only" style="margin-top: 16px">
+                {mobileAreaChips.map((area) => (
+                  <a class="chip" href={areaCollectionHref(area.slug)}>
+                    {area.name}
+                    {area.count > 0 && <span class="count num">{area.count}</span>}
+                  </a>
+                ))}
+              </div>
+            )
+          }
+
+          <!-- Desktop search bar -->
+          <form class="desktop-only home-desktop-search" data-home-search="desktop" novalidate>
+            <input type="hidden" name="mode" value="area" />
+            <div class="d-search-field d-search-query">
+              <label for="d-search-q" class="t-cap subtle">Khu vực hoặc trường</label>
+              <div class="row" style="gap: 8px; margin-top: 2px; height: 28px">
+                <Icon name="search" size="sm" class="subtle" />
+                <input
+                  id="d-search-q"
+                  type="search"
+                  name="q"
+                  class="home-native-input"
+                  placeholder="Quận, phường hoặc trường"
+                  autocomplete="off"
+                 spellcheck="false"/>
+              </div>
+            </div>
+            <div class="d-search-field">
+              <label for="d-search-price" class="t-cap subtle">Giá thuê</label>
+              <div class="d-select-wrap">
+                <select id="d-search-price" name="price" class="home-native-select">
+                  {
+                    PRICE_RANGE_OPTIONS.map((opt) => (
+                      <option value={opt.value} selected={opt.value === DESKTOP_DEFAULT_PRICE_RANGE}>
+                        {opt.label}
+                      </option>
+                    ))
+                  }
+                </select>
+                <Icon name="chevron-down" size="sm" class="d-select-chevron" />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary d-search-btn">Tìm phòng</button>
+          </form>
+
+          <!-- Desktop quick-filter chips -->
+          <div class="desktop-only home-quick-chips">
+            <span class="t-foot subtle" style="margin-right: 4px">Tìm nhiều:</span>
+            {
+              quickFilters.map((qf) => (
+                <a class="chip" href={qf.href}>
+                  {qf.label}
+                </a>
+              ))
+            }
+          </div>
+        </div>
+
+        <!-- Desktop right column: LCP Hero photo + overlay card -->
+        {
+          heroListing && (
+            <div class="desktop-only home-hero-media">
+              {heroImg && (
+                <img
+                  src={heroImg.src}
+                  srcset={heroImg.srcset}
+                  sizes={heroImg.sizes}
+                  alt={`Ảnh thật phòng: ${heroListing.title}`}
+                  width={heroImg.width}
+                  height={heroImg.height}
+                  loading={heroImg.loading}
+                  decoding={heroImg.decoding}
+                  fetchpriority={heroImg.fetchpriority}
+                  class="home-hero-photo"
+                />
+              )}
+
+              {heroCaptureLabel && (
+                <span class="badge home-hero-capture">
+                  <Icon name="camera" size="sm" />
+                  {heroCaptureLabel}
+                </span>
+              )}
+
+              <a
+                href={listingHref(heroListing.slug, heroListing.public_id)}
+                class="home-hero-card"
+              >
+                <div class="row" style="gap: 6px">
+                  {heroListing.is_managed ? (
+                    <span class="badge badge-managed">
+                      <img
+                        src="/brand/logo-icon.svg"
+                        alt=""
+                        class="badge-logo"
+                        width="14"
+                        height="14"
+                      />
+                      <span class="badge-label">Do phongtrohcm.com quản lý</span>
+                    </span>
+                  ) : null}
+                </div>
+                <div class="row between" style="margin-top: 10px">
+                  <b class="price" style="font-size: 20px">
+                    {formatVnd(heroListing.price_month)}
+                    <span class="t-foot muted" style="font-weight: 400">
+                      /tháng
+                    </span>
+                  </b>
+                </div>
+                <div class="t-foot home-hero-card-title">
+                  <span class="home-hero-card-name">{heroListing.title}</span>
+                  {heroListing.ward_name && (
+                    <span class="home-hero-card-ward">
+                      {' · '}
+                      {abbreviateWardName(heroListing.ward_name)}
+                    </span>
+                  )}
+                </div>
+                {heroCosts && (
+                  <div class="home-hero-card-costs t-foot">
+                    <span class="row between">
+                      <span class="muted">Điện</span>
+                      <b class="num">{heroCosts.elec}</b>
+                    </span>
+                    <span class="row between">
+                      <span class="muted">Nước</span>
+                      <b class="num">{heroCosts.water}</b>
+                    </span>
+                    <span class="row between">
+                      <span class="muted">Xe</span>
+                      <b class="num">{heroCosts.parking}</b>
+                    </span>
+                    <span class="row between">
+                      <span class="muted">Wifi</span>
+                      <b class="num">{heroCosts.wifi}</b>
+                    </span>
+                    <span class="row between">
+                      <span class="muted">Rác</span>
+                      <b class="num">{heroCosts.trash}</b>
+                    </span>
+                    {heroEstimate && (
+                      <span class="row between">
+                        <span class="muted">Ước tính</span>
+                        <b class="num" style="color: var(--brand)">
+                          {heroEstimate}
+                        </b>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </a>
+            </div>
+          )
+        }
+      </div>
+    </section>
+
+    <!-- Desktop Trust Strip (3 columns, directly below hero) -->
+    <section class="container desktop-only home-trust-desktop" aria-label="Vì sao tin ở đây đáng tin">
+      <div class="home-trust-grid">
+        <div class="row home-trust-item">
+          <span class="icotile home-trust-icon">
+            <Icon name="receipt-text" />
+          </span>
+          <div>
+            <div class="t-headline">Giá rõ từng khoản</div>
+            <div class="t-foot muted home-trust-desc">
+              Điện, nước, xe, wifi, rác bắt buộc ghi trên mỗi tin. Không phí ẩn.
+            </div>
+          </div>
+        </div>
+        <div class="row home-trust-item">
+          <span class="icotile home-trust-icon">
+            <Icon name="calendar-check" />
+          </span>
+          <div>
+            <div class="t-headline">Xem phòng trước, cọc sau</div>
+            <div class="t-foot muted home-trust-desc">
+              Đặt lịch xem miễn phí. Chưa xem phòng thì chưa chuyển cọc.
+            </div>
+          </div>
+        </div>
+        <div class="row home-trust-item">
+          <span class="icotile home-trust-icon">
+            <Icon name="phone" />
+          </span>
+          <div>
+            <div class="t-headline">Người đăng đã xác minh số điện thoại</div>
+            <div class="t-foot muted home-trust-desc">
+              Mỗi tài khoản phải nhập mã OTP gửi về số điện thoại trước khi đăng tin, và tin được kiểm duyệt trước khi hiển thị.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Latest verified listings -->
+    <section class="home-section" aria-labelledby="heading-verified">
+      <div class="section-head">
+        <h2 id="heading-verified" class="home-sec-title">Phòng đã kiểm duyệt mới nhất</h2>
+        <a class="link" href="/phong-tro">
+          Xem tất cả
+          <Icon name="chevron-right" size="sm" />
+        </a>
+      </div>
+
+      {
+        verifiedListings.length > 0 ? (
+          <div class="home-cards-grid">
+            {verifiedListings.map((item, idx) => (
+              <div class:list={['home-card-slot', { 'desktop-card-only': idx >= 2 }]}>
+                <ListingCard listing={item} priority={idx === 0} />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p class="t-body subtle">Chưa có phòng đã kiểm duyệt nào.</p>
+        )
+      }
+    </section>
+
+    <!-- Mobile Trust Section -->
+    <section class="section mobile-only" aria-labelledby="heading-trust-mobile">
+      <h2 id="heading-trust-mobile" class="t-title2" style="margin-bottom: 12px">
+        Vì sao tin ở đây đáng tin
+      </h2>
+      <div class="group">
+        <div class="li" style="align-items: flex-start; padding: 16px">
+          <span class="icotile">
+            <Icon name="receipt-text" />
+          </span>
+          <div class="grow">
+            <div class="t-headline">Giá rõ từng khoản</div>
+            <div class="t-foot muted" style="margin-top: 2px">
+              Điện, nước, xe, wifi, rác ghi sẵn trên mỗi tin. Không có phí ẩn trong mô tả.
+            </div>
+          </div>
+        </div>
+        <div class="li" style="align-items: flex-start; padding: 16px">
+          <span class="icotile">
+            <Icon name="calendar-check" />
+          </span>
+          <div class="grow">
+            <div class="t-headline">Xem phòng trước, cọc sau</div>
+            <div class="t-foot muted" style="margin-top: 2px">
+              Đặt lịch xem miễn phí. Chưa xem phòng thì chưa chuyển cọc.
+            </div>
+          </div>
+        </div>
+        <div class="li" style="align-items: flex-start; padding: 16px">
+          <span class="icotile">
+            <Icon name="phone" />
+          </span>
+          <div class="grow">
+            <div class="t-headline">Người đăng đã xác minh số điện thoại</div>
+            <div class="t-foot muted" style="margin-top: 2px">
+              Mỗi tài khoản phải nhập mã OTP gửi về số điện thoại trước khi đăng tin, và tin được kiểm duyệt trước khi hiển thị.
+            </div>
+          </div>
+        </div>
+        <a
+          class="li"
+          href="/cach-xac-minh"
+          style="color: var(--brand); font-weight: 600; font-size: 15px"
+        >
+          <span class="grow" style="padding-left: 48px">Cách chúng tôi xác minh</span>
+          <Icon name="chevron-right" size="sm" />
+        </a>
+      </div>
+    </section>
+
+    <!-- Mobile: Tìm phòng gần trường -->
+    {
+      featuredSchools.length > 0 && (
+        <section class="section mobile-only" aria-labelledby="heading-schools-mobile">
+          <div class="section-head">
+            <h2 id="heading-schools-mobile" class="t-title2">
+              Tìm phòng gần trường
+            </h2>
+          </div>
+          <div class="chips" style="flex-wrap: wrap">
+            {featuredSchools.map((school) => (
+              <a class="chip" href={schoolCollectionHref(school.slug)}>
+                <Icon name="graduation-cap" size="sm" />
+                {school.display_label}
+              </a>
+            ))}
+          </div>
+        </section>
+      )
+    }
+
+    <!-- Mobile: Mới cập nhật ở {area} -->
+    {
+      highlightArea && highlightAreaListing && (
+        <section class="section mobile-only" aria-labelledby="heading-area-highlight">
+          <div class="section-head">
+            <h2 id="heading-area-highlight" class="t-title2">
+              Mới cập nhật ở {highlightArea.name}
+            </h2>
+            <a class="link" href={areaCollectionHref(highlightArea.slug)}>
+              Xem {highlightArea.count} phòng
+            </a>
+          </div>
+          <div class="stack">
+            <ListingCard listing={highlightAreaListing} />
+          </div>
+        </section>
+      )
+    }
+
+    <!-- Desktop: Phòng trọ theo quận (tile grid) -->
+    {
+      areaCounts.length > 0 && (
+        <section class="container desktop-only home-districts-desktop" aria-labelledby="heading-districts">
+          <h2 id="heading-districts" class="t-title1" style="margin-bottom: 20px">
+            Phòng trọ theo quận
+          </h2>
+          <div class="home-district-grid">
+            {areaCounts.map((area) => (
+              <a class="group home-district-tile" href={areaCollectionHref(area.slug)}>
+                <span>
+                  <span class="t-headline" style="display: block">
+                    {area.name}
+                  </span>
+                  <span class="t-foot subtle num">
+                    {area.count > 0 ? `${area.count} phòng đã kiểm duyệt` : 'Đang cập nhật'}
+                  </span>
+                </span>
+                <Icon name="chevron-right" size="sm" class="subtle" />
+              </a>
+            ))}
+          </div>
+        </section>
+      )
+    }
+
+    <!-- Teal CTA Band -->
+    <section class="home-cta-section" aria-labelledby="heading-cta">
+      <div class="home-cta-band">
+        <div class="home-cta-copy">
+          <h2 id="heading-cta" class="home-cta-title">Có phòng cho thuê? Đăng miễn phí.</h2>
+          <p class="home-cta-sub mobile-only t-foot">
+            Không thu phí đăng tin. Anh chị tự đăng ảnh thật của phòng.
+          </p>
+          <p class="home-cta-sub desktop-only">
+            Không thu phí đăng tin. Anh chị tự đăng ảnh thật của phòng.
+          </p>
+          <a class="btn home-cta-btn" href="/chu-nha/dang-tin">
+            <Icon name="plus" size="sm" />
+            Đăng phòng miễn phí
+          </a>
+        </div>
+
+        <img
+          src="/brand/logo-icon.svg"
+          alt=""
+          width="120"
+          height="120"
+          aria-hidden="true"
+          class="home-cta-watermark mobile-only"
+        />
+
+        <div class="desktop-only home-cta-bullets">
+          <div class="row home-cta-bullet">
+            <span style="color: var(--pin)">
+              <Icon name="badge-percent" />
+            </span>
+            <span>Không phí đăng tin, không phí duy trì</span>
+          </div>
+          <div class="row home-cta-bullet">
+            <span style="color: var(--pin)">
+              <Icon name="camera" />
+            </span>
+            <span>Tự đăng ảnh thật của phòng</span>
+          </div>
+          <div class="row home-cta-bullet">
+            <span style="color: var(--pin)">
+              <Icon name="calendar-check" />
+            </span>
+            <span>Nhận lịch xem đã lọc, không cuộc gọi rác</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <Footer />
+
+  <div class="mobile-only">
+    <TabBar active="search" />
+  </div>
+
+  <script id="home-search-lookup" type="application/json" set:html={searchLookupJson} />
+  <script>
+    const lookupEl = document.getElementById('home-search-lookup');
+    const lookup = lookupEl
+      ? (JSON.parse(lookupEl.textContent || '{}') as {
+          areas?: Array<{ slug: string; name: string }>;
+          schools?: Array<{ slug: string; name: string; short_name: string }>;
+        })
+      : { areas: [], schools: [] };
+
+    function toSlugClient(str: string): string {
+      return str
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[đĐ]/g, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    }
+
+    // Segmented control for mobile search mode
+    const mobileForm = document.querySelector<HTMLFormElement>('[data-home-search="mobile"]');
+    if (mobileForm) {
+      const segButtons = mobileForm.querySelectorAll<HTMLButtonElement>('[data-seg="home-search-mode"] button');
+      const modeInput = mobileForm.querySelector<HTMLInputElement>('input[name="mode"]');
+      const queryInput = mobileForm.querySelector<HTMLInputElement>('input[name="q"]');
+
+      segButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = btn.dataset.value === 'school' ? 'school' : 'area';
+          segButtons.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('on', active);
+            b.setAttribute('aria-selected', active ? 'true' : 'false');
+          });
+          if (modeInput) modeInput.value = val;
+          if (queryInput) {
+            queryInput.placeholder =
+              val === 'school'
+                ? 'Tên trường đại học, cao đẳng...'
+                : 'Quận, phường hoặc tên đường';
+          }
+        });
+      });
+    }
+
+    // Search form navigation (both mobile & desktop)
+    document.querySelectorAll<HTMLFormElement>('[data-home-search]').forEach((form) => {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const mode = fd.get('mode') === 'school' ? 'school' : 'area';
+        const q = String(fd.get('q') ?? '').trim();
+        const price = String(fd.get('price') ?? '').trim();
+        const normalized = toSlugClient(q);
+        const qs = new URLSearchParams();
+        if (price) qs.set('gia', price);
+
+        const areas = lookup.areas ?? [];
+        const schools = lookup.schools ?? [];
+
+        let target = '/phong-tro';
+        if (q && mode === 'school') {
+          const match = schools.find(
+            (s) =>
+              s.slug === normalized ||
+              toSlugClient(s.short_name) === normalized ||
+              toSlugClient(s.name).includes(normalized) ||
+              normalized.includes(toSlugClient(s.short_name))
+          );
+          if (match) {
+            target = `/gan-${match.slug}`;
+          } else {
+            qs.set('q', q);
+            qs.set('che-do', 'gan-truong');
+          }
+        } else if (q) {
+          const areaMatch = areas.find(
+            (a) =>
+              a.slug === normalized ||
+              toSlugClient(a.name) === normalized ||
+              normalized.includes(a.slug) ||
+              toSlugClient(a.name).includes(normalized)
+          );
+          if (areaMatch) {
+            target = `/phong-tro/${areaMatch.slug}`;
+          } else {
+            const schoolMatch = schools.find(
+              (s) =>
+                s.slug === normalized ||
+                toSlugClient(s.short_name) === normalized ||
+                toSlugClient(s.name).includes(normalized)
+            );
+            if (schoolMatch) {
+              target = `/gan-${schoolMatch.slug}`;
+            } else {
+              qs.set('q', q);
+            }
+          }
+        }
+
+        const suffix = qs.toString();
+        window.location.href = suffix ? `${target}?${suffix}` : target;
+      });
+    });
+  </script>
+</BaseLayout>
+
+<style>
+  /* Hero */
+  .home-hero {
+    background: #fff;
+    border-bottom: 1px solid var(--line);
+    padding: 24px 16px;
+  }
+  .home-hero-h1 {
+    font-size: 28px;
+    line-height: 36px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  .home-hero-sub {
+    margin-top: 8px;
+  }
+  .home-input-wrap {
+    cursor: text;
+  }
+  .home-native-input {
+    border: 0;
+    outline: 0;
+    background: transparent;
+    font: inherit;
+    color: var(--ink);
+    width: 100%;
+    min-width: 0;
+    font-size: 16px;
+  }
+  .home-native-input::placeholder {
+    color: var(--ink-3);
+  }
+  .home-native-select {
+    appearance: none;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    font: inherit;
+    color: var(--ink);
+    width: 100%;
+    cursor: pointer;
+    font-size: 16px;
+  }
+
+  /* Verified listings section */
+  .home-section {
+    padding: var(--s8) var(--s4) 0;
+  }
+  .home-sec-title {
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .home-cards-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .desktop-card-only {
+    display: none;
+  }
+
+  /* CTA Band */
+  .home-cta-section {
+    padding: var(--s8) var(--s4) var(--s8);
+  }
+  .home-cta-band {
+    background: var(--brand);
+    color: #fff;
+    border-radius: var(--r-xl);
+    padding: 24px;
+    position: relative;
+    overflow: hidden;
+  }
+  .home-cta-title {
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 600;
+    color: #fff;
+    max-width: 250px;
+  }
+  .home-cta-sub {
+    color: #c9dce0;
+    margin-top: 6px;
+    max-width: 270px;
+  }
+  .home-cta-btn {
+    background: #fff;
+    color: var(--brand);
+    margin-top: 16px;
+  }
+  .home-cta-btn:hover {
+    background: var(--brand-50);
+  }
+  .home-cta-watermark {
+    position: absolute;
+    right: -26px;
+    bottom: -26px;
+    width: 120px;
+    height: 120px;
+    opacity: 0.18;
+    transform: rotate(-8deg);
+    pointer-events: none;
+  }
+
+  @media (min-width: 1024px) {
+    :global(body.has-tabbar) {
+      padding-bottom: 0;
+    }
+    .home-desktop-search.desktop-only {
+      display: grid;
+    }
+    .home-quick-chips.desktop-only {
+      display: flex;
+    }
+    .home-cta-bullets.desktop-only {
+      display: grid;
+    }
+    .desktop-card-only {
+      display: block;
+    }
+
+    /* Desktop Hero */
+    .home-hero {
+      padding: 0;
+    }
+    .home-hero-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 64px 32px;
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 48px;
+      align-items: center;
+    }
+    .home-hero-h1 {
+      font-size: 46px;
+      line-height: 56px;
+      letter-spacing: -0.025em;
+    }
+    .home-hero-sub.desktop-only {
+      font-size: 18px;
+      line-height: 28px;
+      margin-top: 16px;
+      max-width: 520px;
+    }
+    .home-desktop-search {
+      margin-top: 32px;
+      background: #fff;
+      border-radius: var(--r-lg);
+      box-shadow:
+        var(--sh-2),
+        inset 0 0 0 1px var(--line);
+      padding: 8px;
+      grid-template-columns: 1.4fr 1fr auto;
+      gap: 0;
+      align-items: center;
+    }
+    .d-search-field {
+      padding: 8px 16px;
+    }
+    .d-search-field label {
+      display: block;
+    }
+    .d-search-field .home-native-input,
+    .d-search-field .home-native-select {
+      font-size: 15px;
+    }
+    .d-search-query {
+      border-right: 1px solid var(--line);
+    }
+    .d-select-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      margin-top: 2px;
+      height: 28px;
+    }
+    .d-select-chevron {
+      position: absolute;
+      right: 0;
+      pointer-events: none;
+      color: var(--ink-2);
+    }
+    .d-search-btn {
+      height: 56px;
+      padding: 0 28px;
+    }
+    .home-quick-chips {
+      align-items: center;
+      gap: 8px;
+      margin-top: 16px;
+      flex-wrap: wrap;
+    }
+
+    /* Desktop Hero Photo + Overlay Card */
+    .home-hero-media {
+      position: relative;
+    }
+    .home-hero-photo {
+      width: 100%;
+      height: auto;
+      aspect-ratio: 5 / 4;
+      object-fit: cover;
+      border-radius: var(--r-xl);
+    }
+    .home-hero-capture {
+      position: absolute;
+      right: 16px;
+      top: 16px;
+      background: rgba(18, 35, 42, 0.78);
+      color: #fff;
+      height: 30px;
+      padding: 0 10px;
+    }
+    .home-hero-card {
+      position: absolute;
+      left: -32px;
+      bottom: -28px;
+      width: 330px;
+      background: #fff;
+      border-radius: var(--r-lg);
+      box-shadow: var(--sh-3);
+      padding: 18px 20px;
+      display: block;
+      transition: transform 0.2s var(--ease-out);
+    }
+    .home-hero-card:hover {
+      transform: translateY(-2px);
+    }
+    .home-hero-card-title {
+      font-weight: 500;
+      margin-top: 2px;
+      display: flex;
+      align-items: baseline;
+    }
+    .home-hero-card-name {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .home-hero-card-ward {
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .home-hero-card-costs {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 12px;
+    }
+    .home-hero-card-costs b {
+      font-weight: 600;
+    }
+
+    /* Desktop Trust Strip */
+    .home-trust-desktop {
+      padding-top: 56px;
+    }
+    .home-trust-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 40px;
+    }
+    .home-trust-item {
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .home-trust-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+    }
+    .home-trust-desc {
+      margin-top: 4px;
+      max-width: 300px;
+    }
+
+    /* Desktop Verified Listings */
+    .home-section {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 64px 32px 0;
+    }
+    .home-sec-title {
+      font-size: 22px;
+      line-height: 30px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    .home-cards-grid {
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+    }
+
+    /* Desktop Districts Grid */
+    .home-districts-desktop {
+      padding-top: 64px;
+    }
+    .home-district-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+    }
+    .home-district-tile {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 20px;
+      border-radius: var(--r-md);
+      transition:
+        transform 0.16s var(--ease-out),
+        box-shadow 0.16s var(--ease-out);
+    }
+    .home-district-tile:hover {
+      transform: translateY(-1px);
+      box-shadow: var(--sh-2);
+    }
+
+    /* Desktop CTA Band */
+    .home-cta-section {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 64px 32px 0;
+    }
+    .home-cta-band {
+      padding: 48px 56px;
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      gap: 40px;
+      align-items: center;
+    }
+    .home-cta-title {
+      font-size: 32px;
+      line-height: 40px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      max-width: none;
+    }
+    .home-cta-sub.desktop-only {
+      margin-top: 10px;
+      max-width: 520px;
+      font-size: 16px;
+      line-height: 24px;
+    }
+    .home-cta-btn {
+      margin-top: 24px;
+    }
+    .home-cta-bullets {
+      gap: 10px;
+    }
+    .home-cta-bullet {
+      gap: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+  }
+
+  @media (min-width: 1280px) {
+    .home-hero-inner {
+      gap: 64px;
+    }
+    .home-hero-h1 {
+      font-size: 52px;
+      line-height: 62px;
+    }
+    .home-cards-grid {
+      grid-template-columns: repeat(4, 1fr);
+      gap: 24px;
+    }
+  }
+</style>

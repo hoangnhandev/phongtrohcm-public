@@ -1,0 +1,70 @@
+---
+import Icon from '@/components/Icon.astro';
+
+interface Props {
+  active?: 'home' | 'schools' | 'areas' | 'guide' | 'verify';
+}
+
+const { active } = Astro.props;
+const pathname = Astro.url.pathname.replace(/\/+$/, '') || '/';
+
+const isHomeNav = active ? active === 'home' : pathname === '/';
+const isSchoolsNav = active ? active === 'schools' : pathname === '/gan-truong' || pathname.startsWith('/phong-tro/gan-');
+const isAreasNav =
+  active ? active === 'areas' : pathname.startsWith('/phong-tro') && !pathname.startsWith('/phong-tro/gan-');
+const isGuideNav = active ? active === 'guide' : pathname.startsWith('/cam-nang');
+const isVerifyNav = active ? active === 'verify' : pathname === '/cach-xac-minh';
+const sessionUser = Astro.locals.sessionUser;
+const accountLabel = sessionUser ? (sessionUser.display_name?.trim() || 'Tài khoản') : 'Đăng nhập';
+---
+
+<header class="d-header">
+  <div class="in">
+    <a class="brand" href="/" aria-label="phongtrohcm.com trang chủ">
+      <img src="/brand/logo-horizontal.svg" alt="phongtrohcm.com" height="36" />
+    </a>
+    <nav class="d-nav" aria-label="Điều hướng chính">
+      <a href="/" class:list={[{ on: isHomeNav }]} aria-current={isHomeNav ? 'page' : undefined}>
+        Tìm phòng
+      </a>
+      <a
+        href="/gan-truong"
+        class:list={[{ on: isSchoolsNav }]}
+        aria-current={isSchoolsNav ? 'page' : undefined}
+      >
+        Gần trường
+      </a>
+      <a
+        href="/phong-tro"
+        class:list={[{ on: isAreasNav }]}
+        aria-current={isAreasNav ? 'page' : undefined}
+      >
+        Theo quận
+      </a>
+      <a
+        href="/cam-nang"
+        class:list={[{ on: isGuideNav }]}
+        aria-current={isGuideNav ? 'page' : undefined}
+      >
+        Cẩm nang
+      </a>
+      <a
+        href="/cach-xac-minh"
+        class:list={[{ on: isVerifyNav }]}
+        aria-current={isVerifyNav ? 'page' : undefined}
+      >
+        Cách xác minh
+      </a>
+    </nav>
+    <div class="d-header-actions">
+      <a class="iconbtn" href="/yeu-thich" aria-label="Yêu thích">
+        <Icon name="heart" />
+      </a>
+      <a class="btn btn-outline btn-sm" href="/tai-khoan">{accountLabel}</a>
+      <a class="btn btn-primary btn-sm" href="/chu-nha/dang-tin">
+        <Icon name="plus" size="sm" />
+        Đăng phòng miễn phí
+      </a>
+    </div>
+  </div>
+</header>

@@ -1,0 +1,2467 @@
+---
+import BookingSheet from '@/components/BookingSheet.astro';
+import Icon from '@/components/Icon.astro';
+import type { IconName } from '@/components/icon-types';
+import ListingCard from '@/components/ListingCard.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import { hasKnownArea } from '@/lib/area';
+import { formatIctDM } from '@/lib/date-ict';
+import { formatPriceShort } from '@/lib/home-helpers';
+import { createDb } from '@/db';
+import {
+  extractPublicIdFromSlugId,
+  formatVnd,
+  getKwhPerPersonSetting,
+  getPublicListingByPublicId,
+  listActiveListingTitleCandidates,
+  getSimilarPublicListings,
+  type PublicListingDetail,
+  type PublicListingSummary,
+} from '@/db/public-listings';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { areaCollectionHref, formatCaptureDate, formatPhotoDateLabel } from '@/lib/home-helpers';
+import { buildMediaImgProps } from '@/lib/media';
+import { toCanonicalAreaSlug } from '@/lib/collections';
+import { buildCostDisplayLines, formatDepositText } from '@/lib/costs';
+import { calculateMonthlyEstimate, DEFAULT_KWH_PER_PERSON } from '@/lib/monthly-estimate';
+import {
+  buildBreadcrumbJsonLd,
+  buildListingJsonLd,
+  buildListingMeta,
+  deduplicateListingTitles,
+  buildOgImageUrl,
+} from '@/lib/seo';
+import { resolveCanonicalListingRedirect } from '@/lib/slug';
+
+const slugId = Astro.params.slugId ?? '';
+const publicId = extractPublicIdFromSlugId(slugId);
+const d1 = Astro.locals.runtime?.env?.DB;
+const isStaging = Astro.locals.runtime?.env?.APP_ENV !== 'production';
+
+let listing: PublicListingDetail | null = null;
+let similar: PublicListingSummary[] = [];
+let kwhPerPerson = DEFAULT_KWH_PER_PERSON;
+
+if (d1 && publicId) {
+  try {
+    const db = createDb(d1);
+    const [found, kwh] = await Promise.all([
+      getPublicListingByPublicId(db, publicId),
+      getKwhPerPersonSetting(db),
+    ]);
+    listing = found;
+    kwhPerPerson = kwh;
+    if (listing) {
+      similar = await getSimilarPublicListings(db, listing, {
+        includeDemo: isStaging,
+        limit: 6,
+      });
+    }
+  } catch {
+    listing = null;
+  }
+}
+
+if (!listing) {
+  Astro.response.status = 404;
+} else {
+  const canonicalRedirect = resolveCanonicalListingRedirect(
+    Astro.url.pathname,
+    Astro.url.search,
+    listing
+  );
+  if (canonicalRedirect) {
+    return Astro.redirect(canonicalRedirect, 301);
+  }
+}
+
+function formatDateDMY(ts: number | null | undefined): string | null {
+  return formatCaptureDate(ts);
+}
+
+function formatDateDM(ts: number | null | undefined): string | null {
+  return formatIctDM(ts);
+}
+
+function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = String(seconds % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function formatShortPrice(priceMonth: number): string {
+  return formatPriceShort(priceMonth);
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'PT';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+}
+
+const AMENITY_META: Record<string, { label: string; icon: IconName }> = {
+  loft: { label: 'Gác lửng', icon: 'stairs' },
+  gac_lung: { label: 'Gác lửng', icon: 'stairs' },
+  ac: { label: 'Máy lạnh', icon: 'snowflake' },
+  may_lanh: { label: 'Máy lạnh', icon: 'snowflake' },
+  private_wc: { label: 'WC riêng', icon: 'bath' },
+  wc_rieng: { label: 'WC riêng', icon: 'bath' },
+  window: { label: 'Cửa sổ lớn', icon: 'sun' },
+  cua_so: { label: 'Cửa sổ lớn', icon: 'sun' },
+  balcony: { label: 'Ban công', icon: 'sun' },
+  free_hours: { label: 'Giờ tự do', icon: 'clock' },
+  gio_tu_do: { label: 'Giờ tự do', icon: 'clock' },
+  no_curfew: { label: 'Giờ tự do', icon: 'clock' },
+  no_live_in_landlord: { label: 'Không chung chủ', icon: 'key' },
+  khong_chung_chu: { label: 'Không chung chủ', icon: 'key' },
+  kitchen: { label: 'Kệ bếp', icon: 'utensils' },
+  ke_bep: { label: 'Kệ bếp', icon: 'utensils' },
+  fingerprint_lock: { label: 'Khóa vân tay', icon: 'lock' },
+  khoa_van_tay: { label: 'Khóa vân tay', icon: 'lock' },
+  fridge: { label: 'Tủ lạnh', icon: 'snowflake' },
+  tu_lanh: { label: 'Tủ lạnh', icon: 'snowflake' },
+  washing_machine: { label: 'Máy giặt', icon: 'droplets' },
+  may_giat: { label: 'Máy giặt', icon: 'droplets' },
+  parking: { label: 'Chỗ để xe', icon: 'bike' },
+  cho_de_xe: { label: 'Chỗ để xe', icon: 'bike' },
+  de_xe: { label: 'Chỗ để xe', icon: 'bike' },
+  wifi: { label: 'Wifi cáp quang', icon: 'wifi' },
+  ban_cong: { label: 'Ban công', icon: 'sun' },
+  thang_may: { label: 'Thang máy', icon: 'stairs' },
+  elevator: { label: 'Thang máy', icon: 'stairs' },
+  bao_ve: { label: 'Bảo vệ 24/7', icon: 'lock' },
+  security: { label: 'Bảo vệ 24/7', icon: 'lock' },
+  camera: { label: 'Camera an ninh', icon: 'lock' },
+  giuong_nem: { label: 'Giường nệm', icon: 'check' },
+  tu_quan_ao: { label: 'Tủ quần áo', icon: 'check' },
+  nuoi_thu_cung: { label: 'Cho nuôi thú cưng', icon: 'check' },
+  pet_friendly: { label: 'Cho nuôi thú cưng', icon: 'check' },
+  may_nuoc_nong: { label: 'Máy nước nóng', icon: 'droplets' },
+  water_heater: { label: 'Máy nước nóng', icon: 'droplets' },
+  full_noi_that: { label: 'Full nội thất', icon: 'check' },
+  furnished: { label: 'Full nội thất', icon: 'check' },
+};
+
+const defaultAmenities: Array<{ label: string; icon: IconName }> = [
+  { label: 'Gác lửng', icon: 'stairs' },
+  { label: 'Máy lạnh', icon: 'snowflake' },
+  { label: 'WC riêng', icon: 'bath' },
+  { label: 'Cửa sổ lớn', icon: 'sun' },
+  { label: 'Giờ tự do', icon: 'clock' },
+  { label: 'Không chung chủ', icon: 'key' },
+  { label: 'Kệ bếp', icon: 'utensils' },
+  { label: 'Khóa vân tay', icon: 'lock' },
+];
+
+const formatAmenityFallback = (code: string): string => {
+  const words = code.replace(/[_-]+/g, ' ').trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : code;
+};
+
+const amenityItems =
+  listing && listing.amenities.length > 0
+    ? listing.amenities.map((code) => AMENITY_META[code] ?? { label: formatAmenityFallback(code), icon: 'check' as IconName })
+    : defaultAmenities;
+
+const estimate1 = listing
+  ? calculateMonthlyEstimate(listing.price_month, listing.costs, {
+      occupants: 1,
+      vehicles: 1,
+      kwhPerPerson,
+    })
+  : null;
+
+const photoList = listing
+  ? listing.photos.length > 0
+    ? listing.photos.map((p, idx) => {
+        const img = buildMediaImgProps({
+          r2KeyBase: p.r2_key_base,
+          width: p.width ?? 1200,
+          height: p.height ?? 900,
+          priority: idx === 0,
+          sizes: idx === 0 ? '(max-width: 1023px) 100vw, 55vw' : '(max-width: 1023px) 25vw, 25vw',
+        });
+        return {
+          url: img.src,
+          srcset: img.srcset,
+          sizes: img.sizes,
+          width: img.width,
+          height: img.height,
+          loading: img.loading,
+          decoding: img.decoding,
+          fetchpriority: img.fetchpriority,
+          alt: p.alt ?? `Ảnh thật: ${listing.title}`,
+          capturedAt: p.captured_at,
+        };
+      })
+    : listing.cover_key
+      ? (() => {
+          const img = buildMediaImgProps({
+            r2KeyBase: listing.cover_key,
+            width: listing.cover_width ?? 1200,
+            height: listing.cover_height ?? 900,
+            priority: true,
+            sizes: '(max-width: 1023px) 100vw, 55vw',
+          });
+          return [
+            {
+              url: img.src,
+              srcset: img.srcset,
+              sizes: img.sizes,
+              width: img.width,
+              height: img.height,
+              loading: img.loading,
+              decoding: img.decoding,
+              fetchpriority: img.fetchpriority,
+              alt: listing.cover_alt ?? `Ảnh thật: ${listing.title}`,
+              capturedAt: listing.cover_captured_at ?? listing.updated_at,
+            },
+          ];
+        })()
+      : []
+  : [];
+
+const photoCount = Math.max(photoList.length, 1);
+const captureDateFull = formatDateDMY(listing?.cover_captured_at ?? listing?.updated_at);
+const confirmedDateShort = formatDateDM(
+  listing?.available_confirmed_at ?? listing?.cover_captured_at ?? listing?.updated_at
+);
+
+const ownerDisplayName = listing
+  ? listing.owner_kind === 'partner'
+    ? listing.partner_name ?? 'phongtrohcm.com'
+    : listing.contact.label
+  : '';
+const ownerInitials = getInitials(ownerDisplayName);
+const ownerRoleText = listing
+  ? listing.owner_kind === 'partner'
+    ? `Đối tác quản lý · ${listing.owner_listing_count} phòng đang cho thuê`
+    : `Chủ nhà · ${listing.owner_listing_count} phòng đang cho thuê`
+  : '';
+const ownerResponseCopy = listing?.is_managed
+  ? 'Liên hệ trực tiếp đội ngũ phongtrohcm.com (0976 701 703) · 8:00–21:00'
+  : 'Thường trả lời trong khoảng 15 phút, 8:00–21:00';
+
+const depositText = listing
+  ? `Cọc: ${formatDepositText(listing.deposit_months, null)}`
+  : '';
+
+const costLines = listing?.costs ? buildCostDisplayLines(listing.costs) : [];
+const costIconMap: Record<string, 'zap' | 'droplets' | 'bike' | 'wifi' | 'trash-2' | 'home'> = {
+  elec: 'zap',
+  water: 'droplets',
+  parking: 'bike',
+  wifi: 'wifi',
+  trash: 'trash-2',
+  service: 'home',
+  other: 'home',
+};
+
+const availableLabel = listing?.available_from
+  ? `Còn trống từ ${formatDateDM(listing.available_from)}`
+  : 'Còn trống · xem ngay';
+
+const detailPayloadJson = listing
+  ? JSON.stringify({
+      listingId: listing.id,
+      priceMonth: listing.price_month,
+      maxOccupants: Math.max(1, listing.max_occupants),
+      kwhPerPerson,
+      costs: listing.costs,
+      photos: photoList,
+      map: {
+        lat: listing.public_lat,
+        lng: listing.public_lng,
+        priceShort: formatShortPrice(listing.price_month),
+        isManaged: listing.is_managed,
+        isVerified: false,
+        schools: listing.nearby_schools.map((s) => ({
+          slug: s.slug,
+          name: s.name,
+          short_name: s.short_name,
+          lat: s.lat,
+          lng: s.lng,
+        })),
+      },
+    })
+  : '{}';
+
+const preloadImage = photoList[0]?.url ?? null;
+const preloadImageSrcset = photoList[0]?.srcset ?? null;
+const preloadImageSizes = photoList[0]?.sizes ?? null;
+const listingOgFallback = listing
+  ? `/og/${toCanonicalAreaSlug(listing.area_slug)}.png`
+  : undefined;
+const listingOgImage = listing?.photos?.[0]?.r2_key_base
+  ? buildOgImageUrl(listing.photos[0].r2_key_base, listingOgFallback)
+  : listingOgFallback ?? null;
+
+const listingMeta = listing
+  ? buildListingMeta({
+      title: listing.title,
+      priceMonth: listing.price_month,
+      wardName: listing.ward_name,
+      areaName: listing.area_name,
+      isManaged: listing.is_managed,
+      isVerified: listing.verified_landlord,
+    })
+  : {
+      title: 'Không tìm thấy phòng — phongtrohcm.com',
+      description: 'Tin đăng không tồn tại hoặc đã ngừng cho thuê.',
+    };
+
+let dedupedTitle = listingMeta.title;
+if (d1 && listing) {
+  try {
+    const candidates = await listActiveListingTitleCandidates(createDb(d1));
+    const titleMap = deduplicateListingTitles(candidates);
+    dedupedTitle = titleMap.get(listing.id) ?? listingMeta.title;
+  } catch {
+    dedupedTitle = listingMeta.title;
+  }
+}
+
+const pageTitle = dedupedTitle;
+const pageDesc = listingMeta.description;
+const listingCanonicalUrl = listing
+  ? `https://phongtrohcm.com/phong/${listing.slug}-${listing.public_id}`
+  : undefined;
+
+const listingRobots = !listing ? 'noindex, nofollow' : undefined;
+
+const listingJsonLd = listing
+  ? [
+      buildBreadcrumbJsonLd([
+        { name: 'Trang chủ', url: '/' },
+        { name: listing.area_name, url: areaCollectionHref(listing.area_slug) },
+        { name: listing.title, url: `/phong/${listing.slug}-${listing.public_id}` },
+      ]),
+      buildListingJsonLd({
+        title: listing.title,
+        description: pageDesc,
+        url: `/phong/${listing.slug}-${listing.public_id}`,
+        type: listing.type,
+        priceMonth: listing.price_month,
+        status: 'active',
+        areaM2: listing.area_m2,
+        wardName: listing.ward_name,
+        areaName: listing.area_name,
+        publicLat: listing.public_lat,
+        publicLng: listing.public_lng,
+        images: photoList.map((p) => p.url),
+        amenities: listing.amenities ?? [],
+      }),
+    ]
+  : undefined;
+---
+
+<BaseLayout
+  title={pageTitle}
+  description={pageDesc}
+  canonicalUrl={listingCanonicalUrl}
+  robots={listingRobots}
+  hasTabBar={false}
+  preloadImage={preloadImage}
+  preloadImageSrcset={preloadImageSrcset}
+  preloadImageSizes={preloadImageSizes}
+  ogImage={listingOgImage}
+  jsonLd={listingJsonLd}
+>
+  {listing ? (
+    <div class="detail-page">
+      <DesktopHeader />
+
+      {/* Mobile Gallery */}
+      <section class="m-gallery" aria-label="Hình ảnh phòng">
+        <div class="m-gallery-stage" data-gallery-stage tabindex="0">
+          {photoList[0] ? (
+            <img
+              src={photoList[0].url}
+              srcset={photoList[0].srcset}
+              sizes={photoList[0].sizes}
+              width={photoList[0].width}
+              height={photoList[0].height}
+              loading={photoList[0].loading}
+              decoding={photoList[0].decoding}
+              fetchpriority={photoList[0].fetchpriority}
+              alt={photoList[0].alt}
+              class="m-gallery-img"
+              data-gallery-main-img
+              data-gallery-open
+            />
+          ) : (
+            <div class="m-gallery-empty">Chưa có ảnh</div>
+          )}
+          <div class="m-gallery-top">
+            <a
+              href={areaCollectionHref(listing.area_slug)}
+              class="iconbtn m-gal-btn"
+              aria-label="Quay lại"
+            >
+              <Icon name="chevron-left" />
+            </a>
+            <div class="row" style="gap: 8px">
+              <button
+                type="button"
+                class="iconbtn m-gal-btn"
+                aria-label="Chia sẻ"
+                data-share-btn
+              >
+                <Icon name="share-2" />
+              </button>
+              <button
+                type="button"
+                class="iconbtn m-gal-btn"
+                aria-label="Lưu phòng"
+                aria-pressed="false"
+                data-save-btn
+                data-fav-btn
+                data-listing-id={listing.id}
+                data-listing-price={listing.price_month}
+              >
+                <Icon name="heart" />
+              </button>
+            </div>
+          </div>
+          <div class="m-gallery-bl">
+            {listing.video && (
+              <span class="badge gal-pill">
+                <Icon name="play-circle" size="sm" />
+                Video {formatDuration(listing.video.duration_s)}
+              </span>
+            )}
+            <span class="badge gal-pill">
+              <Icon name="camera" size="sm" />
+              {captureDateFull ? formatPhotoDateLabel(listing?.cover_source, captureDateFull, true) : 'Ảnh do chủ nhà cung cấp'}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="badge gal-pill m-gallery-count"
+            aria-live="polite"
+            data-gallery-open
+            data-gallery-counter
+          >
+            1 / {photoCount}
+          </button>
+        </div>
+
+        {photoList.length > 1 && (
+          <div class="m-thumbs" role="list" aria-label="Ảnh thu nhỏ">
+            {photoList.slice(0, 6).map((p, idx) => (
+              <button
+                type="button"
+                class:list={['m-thumb', { active: idx === 0 }]}
+                aria-label={`Xem ảnh ${idx + 1} trên ${photoCount}`}
+                data-thumb-idx={idx}
+              >
+                <img
+                  src={p.url}
+                  srcset={p.srcset}
+                  sizes="96px"
+                  width={p.width}
+                  height={p.height}
+                  loading="lazy"
+                  decoding="async"
+                  alt=""
+                />
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Main Content Wrapper */}
+      <main class="detail-main container">
+        {/* Desktop Breadcrumb */}
+        <nav class="d-breadcrumb t-foot subtle" aria-label="Breadcrumb">
+          <a href="/">TP.HCM</a>
+          <span> › </span>
+          <a href={areaCollectionHref(listing.area_slug)}>{listing.area_name}</a>
+          <span> › </span>
+          <span>{listing.ward_name}</span>
+          <span> › </span>
+          <span>{listing.title}</span>
+        </nav>
+
+        {/* Desktop Gallery Mosaic */}
+        <section class="d-gallery" aria-label="Thư viện ảnh phòng">
+          <div
+            class:list={['d-gallery-grid', { 'single-photo': photoList.length <= 1 }]}
+            data-gallery-stage
+          >
+            {photoList[0] && (
+              <button
+                type="button"
+                class="d-gal-cell d-gal-hero"
+                aria-label={`Mở ảnh 1 trên ${photoCount}`}
+                data-gallery-open="0"
+              >
+                <img
+                  src={photoList[0].url}
+                  srcset={photoList[0].srcset}
+                  sizes={photoList[0].sizes}
+                  width={photoList[0].width}
+                  height={photoList[0].height}
+                  loading={photoList[0].loading}
+                  decoding={photoList[0].decoding}
+                  fetchpriority={photoList[0].fetchpriority}
+                  alt={photoList[0].alt}
+                />
+              </button>
+            )}
+            {photoList.slice(1, 5).map((p, i) => (
+              <button
+                type="button"
+                class="d-gal-cell"
+                aria-label={`Mở ảnh ${i + 2} trên ${photoCount}`}
+                data-gallery-open={i + 1}
+              >
+                <img
+                  src={p.url}
+                  srcset={p.srcset}
+                  sizes={p.sizes}
+                  width={p.width}
+                  height={p.height}
+                  loading="lazy"
+                  decoding="async"
+                  alt={p.alt}
+                />
+                {i === 0 && listing.video && (
+                  <>
+                    <span class="d-gal-play" aria-hidden="true">
+                      <Icon name="play-circle" class="d-gal-play-ic" />
+                    </span>
+                    <span class="badge gal-pill d-gal-video-pill">
+                      Video {formatDuration(listing.video.duration_s)}
+                    </span>
+                  </>
+                )}
+              </button>
+            ))}
+            <span class="badge gal-pill d-gal-date">
+              <Icon name="camera" size="sm" />
+              {captureDateFull ? `Ảnh do chủ nhà cung cấp · Cập nhật ${captureDateFull}` : 'Ảnh do chủ nhà cung cấp'}
+            </span>
+            <button
+              type="button"
+              class="btn btn-sm d-gal-all"
+              data-gallery-open="0"
+            >
+              <Icon name="image" size="sm" />
+              Xem {photoCount} ảnh
+            </button>
+          </div>
+        </section>
+
+        {/* Desktop 2-column split (1fr + 400px sticky aside) / Mobile single column */}
+        <div class="detail-grid">
+          <article class="detail-col-left">
+            {/* Header: Badges, H1, Location, Mobile Price, Meta badges */}
+            <header class="detail-header">
+              <div class="row detail-badges">
+                {listing.is_managed && (
+                  <button
+                    type="button"
+                    class="badge badge-managed badge-btn"
+                    aria-haspopup="dialog"
+                    aria-controls="badge-info-sheet"
+                    data-badge-open="managed"
+                  >
+                    <img
+                      src="/brand/logo-icon.svg"
+                      alt=""
+                      class="badge-logo"
+                      width="14"
+                      height="14"
+                    />
+                    <span class="badge-label">Do phongtrohcm.com quản lý</span>
+                  </button>
+                )}
+              </div>
+
+              <h1 class="detail-h1">{listing.title}</h1>
+
+              <p class="t-foot muted row detail-location">
+                <Icon name="map-pin" size="sm" />
+                <span>
+                  {listing.street}, {listing.ward_name.replace(/^Phường\s+/i, 'P. ')},{' '}
+                  {listing.area_name}
+                </span>
+              </p>
+
+              {/* Mobile price block (hidden on desktop because price is in sticky aside) */}
+              <div class="m-price-block">
+                <div class="price m-price-val">
+                  {formatVnd(listing.price_month)}
+                  <span class="m-price-unit"> /tháng</span>
+                </div>
+                <div class="t-foot muted" style="margin-top: 2px">{depositText}</div>
+              </div>
+
+              <div class="row t-foot detail-meta-badges">
+                <span class="badge badge-ok detail-meta-pill">
+                  <Icon name="check-circle" size="sm" />
+                  {availableLabel}
+                </span>
+                <span class="badge badge-neutral detail-meta-pill">
+                  <Icon name="ruler" size="sm" />
+                  {hasKnownArea(listing.area_m2) ? `${listing.area_m2} m² · ` : ''}tối đa {listing.max_occupants} người
+                </span>
+                {confirmedDateShort && (
+                  <span class="badge badge-neutral detail-meta-pill">
+                    <Icon name="history" size="sm" />
+                    Cập nhật {confirmedDateShort}
+                  </span>
+                )}
+              </div>
+            </header>
+
+            <div class="hr d-only-hr"></div>
+
+            {/* Costs + Amenities + Checked (2-col on desktop, stacked on mobile) */}
+            <div class="detail-costs-amenities">
+              {/* 5 Costs + Estimate */}
+              <section class="detail-sec detail-costs-sec" aria-labelledby="costs-heading">
+                <div class="row between">
+                  <h2 id="costs-heading" class="t-title2">Chi phí hằng tháng</h2>
+                  <span class="t-cap subtle m-only-inline">
+                    {confirmedDateShort ? `Chủ nhà xác nhận ${confirmedDateShort}` : 'Chủ nhà xác nhận'}
+                  </span>
+                </div>
+
+                <div class="group" style="margin-top: 12px">
+                  <div class="li">
+                    <span class="icotile cost-ico">
+                      <Icon name="home" size="sm" />
+                    </span>
+                    <span class="grow">
+                      <span class="t-callout cost-name">Tiền phòng</span>
+                      <span class="t-foot subtle">Trả đầu tháng</span>
+                    </span>
+                    <span class="num cost-val">
+                      <b>{formatVnd(listing.price_month)}</b>
+                    </span>
+                  </div>
+
+                  {costLines.map((line) => (
+                    <div class="li" data-cost-row={line.key}>
+                      <span class="icotile cost-ico">
+                        <Icon name={costIconMap[line.key] ?? 'home'} size="sm" />
+                      </span>
+                      <span class="grow">
+                        <span class="t-callout cost-name">{line.label}</span>
+                      </span>
+                      <span class="num cost-val">
+                        {line.isMuted ? (
+                          <span class="t-foot subtle">{line.valueText}</span>
+                        ) : (
+                          <b>{line.valueText}</b>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+
+                  {/* Mobile Monthly Estimate + Stepper */}
+                  {estimate1 && (
+                    <div class="m-estimate-box" data-estimate-box>
+                      <div class="row between">
+                        <div>
+                          <div class="t-headline" style="color: var(--brand)">
+                            Ước tính mỗi tháng
+                          </div>
+                          <div class="t-foot" style="color: var(--brand-600)" data-estimate-sub>
+                            {estimate1.occupants} người, {estimate1.vehicles} xe, khoảng{' '}
+                            {estimate1.totalKwh} kWh
+                          </div>
+                        </div>
+                        <div class="price m-estimate-total" data-estimate-total>
+                          {formatVnd(estimate1.total)}
+                        </div>
+                      </div>
+                      {estimate1.unknownNote && (
+                        <div class="t-foot muted" data-estimate-unknown-note style="margin-top: 6px">
+                          {estimate1.unknownNote}
+                        </div>
+                      )}
+                      <div class="row m-stepper-row">
+                        <span class="t-foot" style="color: var(--brand); font-weight: 500">
+                          Số người
+                        </span>
+                        <div class="row stepper-ctrl">
+                          <button
+                            type="button"
+                            class="iconbtn stepper-btn"
+                            aria-label="Bớt người"
+                            data-occ-dec
+                          >
+                            <Icon name="minus" size="sm" />
+                          </button>
+                          <b class="num stepper-val" data-occ-val>1</b>
+                          <button
+                            type="button"
+                            class="iconbtn stepper-btn"
+                            aria-label="Thêm người"
+                            data-occ-inc
+                          >
+                            <Icon name="plus" size="sm" />
+                          </button>
+                        </div>
+                        <span class="t-foot m-estimate-note">
+                          ước tính, điện nước thực tế theo đồng hồ
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Mobile Warning Notice */}
+              <div class="m-warn-wrap">
+                <div class="notice notice-warn">
+                  <Icon name="alert-triangle" />
+                  <div>
+                    <b>Chưa xem phòng thì chưa cọc.</b> phongtrohcm.com không bao giờ yêu cầu
+                    chuyển cọc trước khi bạn xem phòng. Ai đòi cọc giữ chỗ qua tin nhắn, hãy{' '}
+                    <button type="button" class="warn-report-link" data-report-open>báo cho chúng tôi</button>.
+                  </div>
+                </div>
+              </div>
+
+              {/* Right sub-column on desktop: Amenities + Checked */}
+              <div class="detail-amenities-checked">
+                <section class="detail-sec" aria-labelledby="amenities-heading">
+                  <h2 id="amenities-heading" class="t-title2">Tiện nghi</h2>
+                  <div class="amenities-grid">
+                    {amenityItems.map((item) => (
+                      <div class="row t-callout amenity-item">
+                        <Icon name={item.icon} />
+                        <span>{item.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Checked block */}
+                <section class="detail-sec detail-checked-sec" aria-labelledby="checked-heading">
+                  <h2 id="checked-heading" class="t-title2">Đã kiểm tra những gì</h2>
+
+                  {/* Mobile grouped card */}
+                  <div class="group m-checked-group">
+                    {listing.is_managed && (
+                      <div class="li checked-li">
+                        <span class="icotile checked-ico-brand">
+                          <Icon name="home" />
+                        </span>
+                        <div class="grow">
+                          <div class="t-headline">Do phongtrohcm.com quản lý</div>
+                          <div class="t-foot muted">
+                            {captureDateFull ? `Ảnh do chủ nhà cung cấp (cập nhật ${captureDateFull}).` : 'Ảnh do chủ nhà cung cấp.'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <div class="li checked-li">
+                      <span class="icotile">
+                        <Icon name="shield-check" />
+                      </span>
+                      <div class="grow">
+                        <div class="t-headline">Kiểm tra minh bạch</div>
+                        <ul class="checked-ul t-foot">
+                          <li class="row checked-li-row">
+                            <span class="checked-ok">
+                              <Icon name="check" size="sm" />
+                            </span>
+                            Giá thuê và 5 khoản chi phí rõ ràng
+                          </li>
+                          <li class="row checked-li-row">
+                            <span class="checked-ok">
+                              <Icon name="check" size="sm" />
+                            </span>
+                            Xem phòng trực tiếp trước khi đặt cọc
+                          </li>
+                          <li class="row checked-li-row">
+                            <span class="checked-ok">
+                              <Icon name="check" size="sm" />
+                            </span>
+                            Hỗ trợ xác nhận tình trạng phòng trống
+                          </li>
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Desktop checklist */}
+                  <ul class="d-checked-list t-callout">
+                    {listing.is_managed && (
+                      <li class="row d-checked-row">
+                        <span class="checked-ok">
+                          <Icon name="check" size="sm" />
+                        </span>
+                        <span>
+                          Ảnh do chủ nhà cung cấp (cập nhật {captureDateFull})
+                        </span>
+                      </li>
+                    )}
+                    <li class="row d-checked-row">
+                      <span class="checked-ok">
+                        <Icon name="check" size="sm" />
+                      </span>
+                      <span>Giá thuê và 5 khoản chi phí minh bạch</span>
+                    </li>
+                    <li class="row d-checked-row">
+                      <span class="checked-ok">
+                        <Icon name="check" size="sm" />
+                      </span>
+                      <span>Xem phòng trực tiếp trước khi đặt cọc</span>
+                    </li>
+                    <li class="row d-checked-row">
+                      <span class="checked-ok">
+                        <Icon name="check" size="sm" />
+                      </span>
+                      <span>
+                        {listing.is_managed
+                          ? 'Hỗ trợ xem phòng qua phongtrohcm.com'
+                          : 'Chủ nhà xác nhận tình trạng phòng trống'}
+                      </span>
+                    </li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+          </article>
+
+          {/* Desktop Sticky Aside (400px, top: 96px) */}
+          <aside class="d-aside" aria-label="Đặt lịch và liên hệ">
+            <div class="group d-aside-card">
+              <div class="price d-aside-price">
+                {formatVnd(listing.price_month)}
+                <span class="d-aside-unit"> /tháng</span>
+              </div>
+              <div class="t-foot muted" style="margin-top: 4px">{depositText}</div>
+
+              {estimate1 && (
+                <div class="d-estimate-box" data-estimate-box>
+                  <div class="row between">
+                    <div>
+                      <div class="t-headline" style="color: var(--brand)">
+                        Ước tính mỗi tháng
+                      </div>
+                      <div class="t-foot" style="color: var(--brand-600)" data-estimate-sub>
+                        {estimate1.occupants} người, {estimate1.vehicles} xe, ~{estimate1.totalKwh}{' '}
+                        kWh
+                      </div>
+                    </div>
+                    <b class="price d-estimate-total" data-estimate-total>
+                      {formatVnd(estimate1.total)}
+                    </b>
+                  </div>
+                  {estimate1.unknownNote && (
+                    <div class="t-foot muted" data-estimate-unknown-note style="margin-top: 6px">
+                      {estimate1.unknownNote}
+                    </div>
+                  )}
+                  <div class="row d-stepper-row">
+                    <span class="t-foot" style="color: var(--brand); font-weight: 500">
+                      Số người
+                    </span>
+                    <div class="row stepper-ctrl">
+                      <button
+                        type="button"
+                        class="iconbtn stepper-btn-sm"
+                        aria-label="Bớt người"
+                        data-occ-dec
+                      >
+                        <Icon name="minus" size="sm" />
+                      </button>
+                      <b class="num stepper-val" data-occ-val>1</b>
+                      <button
+                        type="button"
+                        class="iconbtn stepper-btn-sm"
+                        aria-label="Thêm người"
+                        data-occ-inc
+                      >
+                        <Icon name="plus" size="sm" />
+                      </button>
+                    </div>
+                    <span class="t-cap" style="color: var(--brand-600); margin-left: auto">
+                      theo đồng hồ
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                class="btn btn-primary btn-block d-cta-book"
+                data-book-btn
+              >
+                <Icon name="calendar" />
+                Đặt lịch xem miễn phí
+              </button>
+
+              <div class="d-cta-row">
+                <a
+                  class="btn btn-zalo"
+                  href={listing.contact.zalo_href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-contact-event="zalo_click"
+                >
+                  <Icon name="message-circle" />
+                  Nhắn Zalo
+                </a>
+                <a
+                  class="btn btn-outline"
+                  href={listing.contact.phone_href}
+                  aria-label={`Gọi ${listing.contact.phone_display}`}
+                  data-contact-event="call_click"
+                >
+                  <Icon name="phone" />
+                  Gọi
+                </a>
+              </div>
+
+              <div class="notice notice-warn" style="margin-top: 16px">
+                <Icon name="alert-triangle" />
+                <div>
+                  <b>Chưa xem phòng thì chưa cọc.</b> Chúng tôi không bao giờ yêu cầu chuyển cọc
+                  trước buổi xem.
+                </div>
+              </div>
+
+              <div class="row d-aside-owner">
+                <span class="avatar-circle avatar-sm">{ownerInitials}</span>
+                <div class="grow">
+                  <div class="t-callout" style="font-weight: 600">
+                    {ownerDisplayName}
+                    {listing.is_managed ? ' · quản lý' : ''}
+                  </div>
+                  <div class="t-foot subtle">{ownerResponseCopy}</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="row d-aside-links">
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm d-aside-link"
+                aria-pressed="false"
+                data-save-btn
+                data-fav-btn
+                data-listing-id={listing.id}
+                data-listing-price={listing.price_month}
+              >
+                <Icon name="heart" size="sm" />
+                Lưu
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm d-aside-link" data-share-btn>
+                <Icon name="share-2" size="sm" />
+                Chia sẻ
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm d-aside-link"
+                aria-haspopup="dialog"
+                aria-controls="report-sheet"
+                data-report-open
+              >
+                <Icon name="flag" size="sm" />
+                Báo tin sai
+              </button>
+            </div>
+          </aside>
+        </div>
+
+        {/* Full-width sections below the 2-column detail grid */}
+        <div class="detail-full-below">
+          <div class="hr d-only-hr"></div>
+
+          {/* Map + Nearby Schools */}
+          <section class="detail-sec" aria-labelledby="location-heading">
+            <h2 id="location-heading" class="t-title2">Vị trí và trường gần đây</h2>
+            <div class="detail-map-grid">
+              <div class="detail-map-wrap">
+                <div
+                  class="map detail-map-canvas"
+                  data-detail-map
+                  aria-label="Bản đồ vị trí tương đối"
+                ></div>
+                <p class="t-foot subtle m-map-caption">
+                  Vị trí chính xác gửi sau khi đặt lịch xem.
+                </p>
+              </div>
+
+              <div class="group detail-schools-group">
+                {listing.nearby_schools.map((s) => (
+                  <div class="li">
+                    <span class="icotile m-school-ico">
+                      <Icon name="graduation-cap" size="sm" />
+                    </span>
+                    <div class="grow">
+                      <div class="t-callout" style="font-weight: 500">{s.name}</div>
+                      <div class="t-foot subtle">{s.drive_minutes} phút xe máy</div>
+                    </div>
+                    <b class="num t-callout">
+                      {String(s.distance_km).replace('.', ',')} km
+                    </b>
+                  </div>
+                ))}
+                <div class="li t-foot subtle d-map-caption-row">
+                  Vị trí chính xác gửi sau khi đặt lịch xem.
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Mobile Landlord section (desktop shows mini landlord in sticky aside) */}
+          <section class="detail-sec m-landlord-sec" aria-labelledby="landlord-heading">
+            <h2 id="landlord-heading" class="t-title2">Người cho thuê</h2>
+            <div class="group" style="margin-top: 12px">
+              <div class="li" style="padding: 16px">
+                <span class="avatar-circle">{ownerInitials}</span>
+                <div class="grow">
+                  <div class="t-headline">{ownerDisplayName}</div>
+                  <div class="t-foot muted">{ownerRoleText}</div>
+                </div>
+                {listing.is_managed ? (
+                  <span class="badge badge-managed">Quản lý</span>
+                ) : null}
+              </div>
+              <div class="li t-foot muted" style="padding: 12px 16px">
+                <Icon name="message-circle" size="sm" />
+                <span>{ownerResponseCopy}</span>
+              </div>
+            </div>
+          </section>
+
+          {/* Mobile Report button */}
+          <div class="m-report-wrap">
+            <button
+              type="button"
+              class="btn btn-ghost m-report-btn"
+              aria-haspopup="dialog"
+              aria-controls="report-sheet"
+              data-report-open
+            >
+              <Icon name="flag" size="sm" />
+              Báo tin sai hoặc đáng ngờ
+            </button>
+          </div>
+
+          {/* Similar Listings */}
+          {similar.length > 0 && (
+            <>
+              <div class="hr d-only-hr"></div>
+              <section class="detail-sec detail-similar-sec" aria-labelledby="similar-heading">
+                <h2 id="similar-heading" class="t-title2">Phòng tương tự gần đây</h2>
+                <div class="similar-grid">
+                  {similar.slice(0, 6).map((item) => (
+                    <ListingCard
+                      listing={item}
+                      sizes="(max-width: 639px) calc(100vw - 32px), (max-width: 1023px) 50vw, 400px"
+                    />
+                  ))}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+      </main>
+
+      {/* Desktop Footer (hidden on mobile detail where sticky actionbar sits) */}
+      <div class="d-footer-wrap">
+        <Footer />
+      </div>
+
+      {/* Mobile Sticky Action Bar */}
+      <div class="actionbar m-actionbar" role="region" aria-label="Liên hệ và đặt lịch xem">
+        <a
+          class="btn btn-zalo"
+          href={listing.contact.zalo_href}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Nhắn Zalo"
+          data-contact-event="zalo_click"
+        >
+          <Icon name="message-circle" />
+          Zalo
+        </a>
+        <a
+          class="btn btn-outline m-call-btn"
+          href={listing.contact.phone_href}
+          aria-label={listing.is_managed ? 'Gọi phongtrohcm.com' : 'Gọi chủ nhà'}
+          data-contact-event="call_click"
+        >
+          <Icon name="phone" />
+        </a>
+        <button type="button" class="btn btn-primary" data-book-btn>
+          <Icon name="calendar" />
+          Đặt lịch xem
+        </button>
+      </div>
+
+      {/* Badge Info Sheet */}
+      <div class="modal-root" id="badge-info-root" hidden data-modal-root="badge">
+        <div class="scrim" data-modal-close="badge"></div>
+        <div
+          id="badge-info-sheet"
+          class="sheet detail-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="badge-sheet-title"
+          tabindex="-1"
+        >
+          <div class="grab" aria-hidden="true"></div>
+          <div class="sh-head">
+            <button
+              type="button"
+              class="iconbtn"
+              aria-label="Đóng"
+              data-modal-close="badge"
+            >
+              <Icon name="x" />
+            </button>
+            <h2 id="badge-sheet-title">Đã kiểm tra những gì</h2>
+            <span></span>
+          </div>
+          <div class="sh-body">
+            <div class="group" style="margin-top: 4px">
+              {listing.is_managed && (
+                <div class="li checked-li">
+                  <span class="icotile checked-ico-brand">
+                    <Icon name="home" />
+                  </span>
+                  <div class="grow">
+                    <div class="t-headline">Do phongtrohcm.com quản lý</div>
+                    <div class="t-foot muted">
+                      {captureDateFull ? `Ảnh do chủ nhà cung cấp (cập nhật ngày ${captureDateFull}). phongtrohcm.com` : 'Ảnh do chủ nhà cung cấp. phongtrohcm.com'}
+                      xác nhận giá thuê, 5 khoản chi phí và hỗ trợ đặt lịch xem phòng qua hotline{' '}
+                      <b>{listing.contact.phone_display}</b>.
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div class="li checked-li">
+                <span class="icotile">
+                  <Icon name="shield-check" />
+                </span>
+                <div class="grow">
+                  <div class="t-headline">Cam kết minh bạch</div>
+                  <ul class="checked-ul t-foot">
+                    <li class="row checked-li-row">
+                      <span class="checked-ok">
+                        <Icon name="check" size="sm" />
+                      </span>
+                      Ảnh do chủ nhà cung cấp (cập nhật ngày {captureDateFull})
+                    </li>
+                    <li class="row checked-li-row">
+                      <span class="checked-ok">
+                        <Icon name="check" size="sm" />
+                      </span>
+                      Giá phòng, điện, nước, xe, wifi, rác công khai rõ ràng
+                    </li>
+                    <li class="row checked-li-row">
+                      <span class="checked-ok">
+                        <Icon name="check" size="sm" />
+                      </span>
+                      Không thu phí xem phòng, chưa xem phòng thì chưa cọc
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="sh-foot">
+            <button
+              type="button"
+              class="btn btn-primary btn-block"
+              data-modal-close="badge"
+            >
+              Đã hiểu
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Report Sheet */}
+      <div class="modal-root" id="report-root" hidden data-modal-root="report">
+        <div class="scrim" data-modal-close="report"></div>
+        <form
+          id="report-sheet"
+          class="sheet detail-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="report-sheet-title"
+          tabindex="-1"
+          data-report-form
+        >
+          <div class="grab" aria-hidden="true"></div>
+          <div class="sh-head">
+            <button
+              type="button"
+              class="iconbtn"
+              aria-label="Đóng"
+              data-modal-close="report"
+            >
+              <Icon name="x" />
+            </button>
+            <h2 id="report-sheet-title">Báo tin sai hoặc đáng ngờ</h2>
+            <span></span>
+          </div>
+          <div class="sh-body">
+            <p class="t-foot muted" style="margin-bottom: 12px">
+              Chọn lý do để đội ngũ phongtrohcm.com kiểm tra và xử lý trong ngày.
+            </p>
+            <div class="group report-reasons" role="radiogroup" aria-label="Lý do báo cáo">
+              <label class="li report-opt">
+                <input type="radio" name="reason" value="scam" required />
+                <span class="t-callout">Đòi cọc trước khi xem / dấu hiệu lừa đảo</span>
+              </label>
+              <label class="li report-opt">
+                <input type="radio" name="reason" value="wrong_price" />
+                <span class="t-callout">Giá phòng hoặc điện nước sai so với tin</span>
+              </label>
+              <label class="li report-opt">
+                <input type="radio" name="reason" value="rented" />
+                <span class="t-callout">Phòng đã cho thuê nhưng vẫn hiển thị</span>
+              </label>
+              <label class="li report-opt">
+                <input type="radio" name="reason" value="fake_photos" />
+                <span class="t-callout">Ảnh không đúng với phòng thực tế</span>
+              </label>
+              <label class="li report-opt">
+                <input type="radio" name="reason" value="other" />
+                <span class="t-callout">Lý do khác</span>
+              </label>
+            </div>
+            <div class="field" style="margin-top: 12px">
+              <label for="report-detail">Chi tiết thêm (không bắt buộc)</label>
+              <textarea
+                id="report-detail"
+                name="detail"
+                rows="3"
+                class="report-textarea"
+                placeholder="Mô tả ngắn vấn đề bạn gặp phải..."
+               spellcheck="false"></textarea>
+            </div>
+            <p class="t-foot report-status" hidden data-report-status role="status" aria-live="polite"></p>
+          </div>
+          <div class="sh-foot">
+            <button type="submit" class="btn btn-primary btn-block" data-report-submit>
+              Gửi báo cáo
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Booking Sheet (04) + Success (04b) */}
+      <BookingSheet
+        listingId={listing.id}
+        listingTitle={listing.title}
+        priceText={`${formatVnd(listing.price_month)}/tháng`}
+        wardLabel={listing.ward_name}
+        coverUrl={photoList[0]?.url ?? ''}
+        hotline={Astro.locals.runtime?.env?.HOTLINE}
+        turnstileSiteKey={Astro.locals.runtime?.env?.TURNSTILE_SITE_KEY}
+        appEnv={Astro.locals.runtime?.env?.APP_ENV ?? 'local'}
+      />
+
+      {/* Gallery Lightbox Dialog */}
+      <div class="modal-root" id="gallery-root" hidden data-modal-root="gallery">
+        <div class="scrim" data-modal-close="gallery"></div>
+        <div
+          id="gallery-dialog"
+          class="lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xem tất cả ảnh phòng"
+          tabindex="-1"
+        >
+          <div class="lb-head">
+            <span class="t-callout lb-counter" aria-live="polite" data-lb-counter>
+              1 / {photoCount}
+            </span>
+            <button
+              type="button"
+              class="iconbtn lb-close"
+              aria-label="Đóng thư viện ảnh"
+              data-modal-close="gallery"
+            >
+              <Icon name="x" />
+            </button>
+          </div>
+          <div class="lb-stage">
+            {photoList.length > 1 && (
+              <button
+                type="button"
+                class="iconbtn lb-nav lb-prev"
+                aria-label="Ảnh trước"
+                data-lb-prev
+              >
+                <Icon name="chevron-left" />
+              </button>
+            )}
+            {photoList[0] && (
+              <img
+                src={photoList[0].url}
+                srcset={photoList[0].srcset}
+                sizes="100vw"
+                alt={photoList[0].alt}
+                class="lb-img"
+                data-lb-img
+              />
+            )}
+            {photoList.length > 1 && (
+              <button
+                type="button"
+                class="iconbtn lb-nav lb-next"
+                aria-label="Ảnh tiếp theo"
+                data-lb-next
+              >
+                <Icon name="chevron-right" />
+              </button>
+            )}
+          </div>
+          <p class="t-foot lb-caption" data-lb-caption>
+            {photoList[0]?.alt ?? ''}
+          </p>
+        </div>
+      </div>
+
+      <script type="application/json" id="listing-detail-data" set:html={detailPayloadJson} />
+    </div>
+  ) : (
+    <main class="container" style="padding-block: 48px; max-width: 720px">
+      <p class="t-foot" style="margin-bottom: 16px">
+        <a href="/">← Quay lại trang chủ</a>
+      </p>
+      <section class="group" style="padding: 24px">
+        <h1 class="t-title1">Không tìm thấy phòng</h1>
+        <p class="t-body muted" style="margin-top: 8px">
+          Tin đăng này không tồn tại hoặc đã ngừng cho thuê.
+        </p>
+      </section>
+    </main>
+  )}
+</BaseLayout>
+
+<script>
+  import { calculateMonthlyEstimate, type MonthlyEstimateCosts } from '@/lib/monthly-estimate';
+
+  interface DetailPayload {
+    listingId: string;
+    priceMonth: number;
+    maxOccupants: number;
+    kwhPerPerson: number;
+    costs: MonthlyEstimateCosts | null;
+    photos: Array<{ url: string; srcset?: string; alt: string; capturedAt: number }>;
+    map: {
+      lat: number;
+      lng: number;
+      priceShort: string;
+      isManaged: boolean;
+      isVerified: boolean;
+      schools: Array<{ slug: string; name: string; short_name: string; lat: number; lng: number }>;
+    };
+  }
+
+  const dataEl = document.getElementById('listing-detail-data');
+  if (dataEl?.textContent) {
+    const payload = JSON.parse(dataEl.textContent) as DetailPayload;
+
+    // ── 0. First-party view & contact click tracking (sendBeacon + per-day view cookie) ──
+    const getCookie = (name: string): string | null => {
+      const m = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
+      return m?.[1] ? decodeURIComponent(m[1]) : null;
+    };
+    const setCookie = (name: string, value: string, maxAgeSec: number) => {
+      document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; SameSite=Lax`;
+    };
+    const getIctDateKey = (): string => {
+      const ict = new Date(Date.now() + 7 * 3600 * 1000);
+      return `${ict.getUTCFullYear()}-${String(ict.getUTCMonth() + 1).padStart(2, '0')}-${String(ict.getUTCDate()).padStart(2, '0')}`;
+    };
+
+    if (!getCookie('pthcm_vid')) {
+      const vid =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+          : Math.random().toString(36).slice(2, 14) + Date.now().toString(36);
+      setCookie('pthcm_vid', vid, 31536000);
+    }
+
+    const sendTrackingEvent = (type: 'view' | 'zalo_click' | 'call_click') => {
+      if (!payload.listingId) return;
+      const qs = new URLSearchParams(window.location.search);
+      const bodyObj: Record<string, string> = {
+        type,
+        listingId: payload.listingId,
+        referrer_path: window.location.pathname,
+      };
+      const utmSource = qs.get('utm_source');
+      const utmMedium = qs.get('utm_medium');
+      const utmCampaign = qs.get('utm_campaign');
+      if (utmSource) bodyObj.utm_source = utmSource;
+      if (utmMedium) bodyObj.utm_medium = utmMedium;
+      if (utmCampaign) bodyObj.utm_campaign = utmCampaign;
+
+      const json = JSON.stringify(bodyObj);
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon('/api/v1/events', json);
+      } else {
+        fetch('/api/v1/events', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: json,
+          keepalive: true,
+        }).catch(() => {});
+      }
+    };
+
+    // Deduplicate view per visitor per ICT day in a client cookie (≤ 1 write/day/visitor)
+    if (payload.listingId) {
+      const todayKey = getIctDateKey();
+      const rawSeen = getCookie('pthcm_viewed') ?? '';
+      const [seenDate, seenIdsStr = ''] = rawSeen.split(':');
+      const seenIds = seenDate === todayKey ? seenIdsStr.split(',').filter(Boolean) : [];
+      if (!seenIds.includes(payload.listingId)) {
+        seenIds.push(payload.listingId);
+        setCookie('pthcm_viewed', `${todayKey}:${seenIds.slice(-40).join(',')}`, 86400);
+        sendTrackingEvent('view');
+      }
+    }
+
+    document.querySelectorAll<HTMLAnchorElement>('[data-contact-event]').forEach((link) => {
+      link.addEventListener('click', () => {
+        const evType = link.dataset.contactEvent;
+        if (evType === 'zalo_click' || evType === 'call_click') {
+          sendTrackingEvent(evType);
+        }
+      });
+    });
+
+    // ── 1. Monthly Estimate Stepper (synced between mobile + desktop) ───────────
+    let occupants = 1;
+    const maxOcc = Math.max(1, payload.maxOccupants || 4);
+
+    const fmtVnd = (n: number) => `${n.toLocaleString('vi-VN')}đ`;
+
+    const renderEstimate = () => {
+      const res = calculateMonthlyEstimate(payload.priceMonth, payload.costs, {
+        occupants,
+        vehicles: occupants,
+        kwhPerPerson: payload.kwhPerPerson,
+      });
+      document.querySelectorAll<HTMLElement>('[data-occ-val]').forEach((el) => {
+        el.textContent = String(res.occupants);
+      });
+      document.querySelectorAll<HTMLElement>('[data-estimate-total]').forEach((el) => {
+        el.textContent = fmtVnd(res.total);
+      });
+      document.querySelectorAll<HTMLElement>('[data-estimate-sub]').forEach((el) => {
+        el.textContent = `${res.occupants} người, ${res.vehicles} xe, khoảng ${res.totalKwh} kWh`;
+      });
+    };
+
+    document.querySelectorAll<HTMLButtonElement>('[data-occ-dec]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (occupants > 1) {
+          occupants -= 1;
+          renderEstimate();
+        }
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-occ-inc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (occupants < maxOcc) {
+          occupants += 1;
+          renderEstimate();
+        }
+      });
+    });
+
+    // ── 2. Modal / Sheet Controller (Esc, Scrim, Focus Trap) ──────────────────
+    let activeModal: HTMLElement | null = null;
+    let lastTrigger: HTMLElement | null = null;
+
+    const getFocusable = (el: HTMLElement) =>
+      Array.from(
+        el.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+
+    const openModal = (name: string, trigger?: HTMLElement | null) => {
+      const modalRoot = document.querySelector<HTMLElement>(`[data-modal-root="${name}"]`);
+      if (!modalRoot) return;
+      lastTrigger = trigger ?? (document.activeElement as HTMLElement | null);
+      modalRoot.hidden = false;
+      activeModal = modalRoot;
+      document.body.style.overflow = 'hidden';
+      const dialog = modalRoot.querySelector<HTMLElement>('[role="dialog"]') ?? modalRoot;
+      const focusable = getFocusable(dialog);
+      (focusable[0] ?? dialog).focus();
+    };
+
+    const closeModal = (name?: string) => {
+      const target = name
+        ? document.querySelector<HTMLElement>(`[data-modal-root="${name}"]`)
+        : activeModal;
+      if (!target) return;
+      target.hidden = true;
+      if (activeModal === target) activeModal = null;
+      document.body.style.overflow = '';
+      lastTrigger?.focus();
+    };
+
+    document.querySelectorAll<HTMLElement>('[data-badge-open]').forEach((btn) => {
+      btn.addEventListener('click', () => openModal('badge', btn));
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-report-open]').forEach((btn) => {
+      btn.addEventListener('click', () => openModal('report', btn));
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-modal-close]').forEach((el) => {
+      el.addEventListener('click', () => closeModal(el.dataset.modalClose));
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!activeModal) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeModal();
+        return;
+      }
+      if (activeModal.dataset.modalRoot === 'gallery') {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setPhotoIndex((photoIdx + 1) % Math.max(1, payload.photos.length));
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setPhotoIndex(
+            (photoIdx - 1 + Math.max(1, payload.photos.length)) % Math.max(1, payload.photos.length)
+          );
+          return;
+        }
+      }
+      if (e.key === 'Tab') {
+        const dialog = activeModal.querySelector<HTMLElement>('[role="dialog"]') ?? activeModal;
+        const focusable = getFocusable(dialog);
+        if (focusable.length === 0) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    });
+
+    // ── 3. Gallery Navigation & Lightbox ──────────────────────────────────────
+    let photoIdx = 0;
+    const totalPhotos = Math.max(1, payload.photos.length);
+
+    const setPhotoIndex = (next: number) => {
+      if (payload.photos.length === 0) return;
+      photoIdx = Math.max(0, Math.min(next, payload.photos.length - 1));
+      const p = payload.photos[photoIdx]!;
+      const mainImg = document.querySelector<HTMLImageElement>('[data-gallery-main-img]');
+      if (mainImg) {
+        mainImg.src = p.url;
+        if (p.srcset) mainImg.srcset = p.srcset;
+        else mainImg.removeAttribute('srcset');
+        mainImg.alt = p.alt;
+      }
+      const counter = document.querySelector<HTMLElement>('[data-gallery-counter]');
+      if (counter) counter.textContent = `${photoIdx + 1} / ${totalPhotos}`;
+      document.querySelectorAll<HTMLElement>('[data-thumb-idx]').forEach((t) => {
+        t.classList.toggle('active', Number(t.dataset.thumbIdx) === photoIdx);
+      });
+      const lbImg = document.querySelector<HTMLImageElement>('[data-lb-img]');
+      if (lbImg) {
+        lbImg.src = p.url;
+        if (p.srcset) lbImg.srcset = p.srcset;
+        else lbImg.removeAttribute('srcset');
+        lbImg.alt = p.alt;
+      }
+      const lbCounter = document.querySelector<HTMLElement>('[data-lb-counter]');
+      if (lbCounter) lbCounter.textContent = `${photoIdx + 1} / ${totalPhotos}`;
+      const lbCap = document.querySelector<HTMLElement>('[data-lb-caption]');
+      if (lbCap) lbCap.textContent = p.alt;
+    };
+
+    document.querySelectorAll<HTMLElement>('[data-thumb-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => setPhotoIndex(Number(btn.dataset.thumbIdx ?? 0)));
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-gallery-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.galleryOpen ?? photoIdx);
+        if (!Number.isNaN(idx)) setPhotoIndex(idx);
+        openModal('gallery', btn);
+      });
+    });
+
+    document.querySelector<HTMLButtonElement>('[data-lb-prev]')?.addEventListener('click', () => {
+      setPhotoIndex((photoIdx - 1 + totalPhotos) % totalPhotos);
+    });
+    document.querySelector<HTMLButtonElement>('[data-lb-next]')?.addEventListener('click', () => {
+      setPhotoIndex((photoIdx + 1) % totalPhotos);
+    });
+
+    const lbStage = document.querySelector<HTMLElement>('.lb-stage');
+    if (lbStage && totalPhotos > 1) {
+      let touchStartX = 0;
+      let touchStartY = 0;
+      lbStage.addEventListener(
+        'touchstart',
+        (e) => {
+          const t = e.touches[0];
+          if (!t) return;
+          touchStartX = t.clientX;
+          touchStartY = t.clientY;
+        },
+        { passive: true }
+      );
+      lbStage.addEventListener(
+        'touchend',
+        (e) => {
+          const t = e.changedTouches[0];
+          if (!t) return;
+          const dx = t.clientX - touchStartX;
+          const dy = t.clientY - touchStartY;
+          if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+            if (dx < 0) {
+              setPhotoIndex((photoIdx + 1) % totalPhotos);
+            } else {
+              setPhotoIndex((photoIdx - 1 + totalPhotos) % totalPhotos);
+            }
+          }
+        },
+        { passive: true }
+      );
+    }
+
+    // ── 4. Share Action (Save is handled globally by BaseLayout via ptc_fav) ──
+    document.querySelectorAll<HTMLButtonElement>('[data-share-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(window.location.href);
+        }
+      });
+    });
+
+    // ── 5. Report Form Submit ─────────────────────────────────────────────────
+    const reportForm = document.querySelector<HTMLFormElement>('[data-report-form]');
+    const reportStatus = document.querySelector<HTMLElement>('[data-report-status]');
+    const reportSubmit = document.querySelector<HTMLButtonElement>('[data-report-submit]');
+    reportForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(reportForm);
+      const reason = String(fd.get('reason') ?? '');
+      const detail = String(fd.get('detail') ?? '');
+      if (!reason) return;
+      if (reportSubmit) reportSubmit.disabled = true;
+      try {
+        const res = await fetch('/api/v1/reports', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            listing_id: payload.listingId,
+            reason,
+            detail: detail || undefined,
+          }),
+        });
+        if (reportStatus) {
+          reportStatus.hidden = false;
+          if (res.ok) {
+            reportStatus.textContent = 'Cảm ơn bạn đã báo cáo. Chúng tôi sẽ kiểm tra sớm nhất.';
+            reportStatus.style.color = 'var(--ok)';
+            reportForm.reset();
+          } else {
+            reportStatus.textContent = 'Không thể gửi báo cáo lúc này. Vui lòng thử lại.';
+            reportStatus.style.color = 'var(--danger)';
+          }
+        }
+      } catch {
+        if (reportStatus) {
+          reportStatus.hidden = false;
+          reportStatus.textContent = 'Lỗi kết nối. Vui lòng thử lại.';
+          reportStatus.style.color = 'var(--danger)';
+        }
+      } finally {
+        if (reportSubmit) reportSubmit.disabled = false;
+      }
+    });
+
+    // ── 6. Approx Leaflet/OSM Map (public_lat / public_lng only) ──────────────
+    const mapEl = document.querySelector<HTMLElement>('[data-detail-map]');
+    if (mapEl && Number.isFinite(payload.map.lat) && Number.isFinite(payload.map.lng)) {
+      void import('@/lib/collection-map').then(({ mountCollectionMap }) => {
+        mountCollectionMap({
+          container: mapEl,
+          listings: [
+            {
+              id: payload.listingId,
+              slug: '',
+              title: '',
+              price_month: payload.priceMonth,
+              price_short: payload.map.priceShort,
+              price_full: '',
+              public_lat: payload.map.lat,
+              public_lng: payload.map.lng,
+              is_managed: payload.map.isManaged,
+              is_verified: payload.map.isVerified,
+              cover_url: null,
+              summary_line: '',
+              href: '#',
+            },
+          ],
+          schools: payload.map.schools,
+        });
+      });
+    }
+  }
+</script>
+
+<style>
+  .detail-page {
+    background: var(--canvas);
+    padding-bottom: 100px;
+  }
+  .d-header,
+  .d-breadcrumb,
+  .d-gallery,
+  .d-aside,
+  .d-only-hr,
+  .d-checked-list,
+  .d-map-caption-row,
+  .d-footer-wrap {
+    display: none;
+  }
+  .d-header-actions {
+    margin-left: auto;
+    gap: 8px;
+  }
+
+  /* Mobile Gallery */
+  .m-gallery-stage {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .m-gallery-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .m-gallery-empty {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    color: var(--ink-3);
+  }
+  .m-gallery-top {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .m-gal-btn {
+    background: rgba(255, 255, 255, 0.95);
+    box-shadow: var(--sh-1);
+  }
+  .m-gal-btn.is-saved {
+    color: var(--danger);
+  }
+  .m-gallery-bl {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    display: flex;
+    gap: 8px;
+  }
+  .gal-pill {
+    background: rgba(18, 35, 42, 0.78);
+    color: #fff;
+    height: 30px;
+    padding: 0 10px;
+  }
+  .m-gallery-count {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+  }
+  .m-thumbs {
+    display: flex;
+    gap: 6px;
+    padding: 8px 16px 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .m-thumb {
+    width: 64px;
+    height: 48px;
+    border-radius: 8px;
+    overflow: hidden;
+    flex: none;
+    opacity: 0.85;
+  }
+  .m-thumb.active {
+    opacity: 1;
+    box-shadow: 0 0 0 2px var(--brand);
+  }
+  .m-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* Main body (mobile padding) */
+  .detail-main {
+    max-width: none;
+    padding: 0;
+  }
+  .detail-header {
+    padding: 10px 16px 0;
+  }
+  .detail-badges {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .badge-btn {
+    cursor: pointer;
+  }
+  .badge-logo {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5);
+  }
+  .detail-h1 {
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    margin-top: 8px;
+  }
+  .detail-location {
+    margin-top: 4px;
+    gap: 4px;
+    align-items: center;
+  }
+  .m-price-block {
+    margin-top: 8px;
+  }
+  .m-price-val {
+    font-size: 24px;
+    line-height: 28px;
+  }
+  .m-price-unit {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .detail-meta-badges {
+    margin-top: 8px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .detail-meta-pill {
+    height: 24px;
+  }
+
+  /* Sections */
+  .detail-sec {
+    padding: 20px 16px 0;
+  }
+  .detail-costs-sec {
+    padding-top: 12px;
+  }
+  .detail-costs-sec .group {
+    margin-top: 8px !important;
+  }
+  .detail-costs-sec .li {
+    min-height: 36px;
+    padding: 5px 12px;
+    gap: 10px;
+  }
+  .cost-ico {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+  .cost-name {
+    display: inline;
+    font-weight: 500;
+    font-size: 14px;
+    line-height: 18px;
+  }
+  .detail-costs-sec .li .subtle {
+    font-size: 12px;
+    margin-left: 6px;
+  }
+  .cost-val {
+    white-space: nowrap;
+  }
+  .cost-val b {
+    font-weight: 600;
+  }
+
+  /* Estimate box */
+  .m-estimate-box {
+    background: var(--brand-50);
+    padding: 14px 16px;
+  }
+  .m-estimate-total {
+    font-size: 20px;
+    color: var(--brand);
+  }
+  .m-stepper-row {
+    margin-top: 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .stepper-ctrl {
+    background: #fff;
+    border-radius: 10px;
+    box-shadow: inset 0 0 0 1px var(--brand-100);
+    gap: 0;
+  }
+  .stepper-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .stepper-btn-sm {
+    width: 36px;
+    height: 36px;
+  }
+  .stepper-val {
+    width: 24px;
+    text-align: center;
+  }
+  .m-estimate-note {
+    color: var(--brand-600);
+    margin-left: auto;
+    font-size: 12px;
+  }
+
+  /* Warning notice */
+  .m-warn-wrap {
+    padding: 16px 16px 0;
+  }
+  .warn-report-link {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    font-weight: 600;
+    color: inherit;
+  }
+
+  /* Amenities */
+  .amenities-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 16px;
+    margin-top: 12px;
+  }
+  .amenity-item {
+    gap: 10px;
+  }
+
+  /* Checked block */
+  .m-checked-group {
+    margin-top: 12px;
+  }
+  .checked-li {
+    align-items: flex-start;
+    padding: 16px;
+  }
+  .checked-ico-brand {
+    background: var(--brand);
+    color: #fff;
+  }
+  .checked-ul {
+    list-style: none;
+    margin-top: 6px;
+  }
+  .checked-li-row {
+    gap: 6px;
+    min-height: 24px;
+    color: var(--ink-2);
+  }
+  .checked-ok {
+    color: var(--ok);
+    display: inline-flex;
+  }
+
+  /* Map + Schools */
+  .detail-map-grid {
+    margin-top: 12px;
+  }
+  .detail-map-canvas {
+    height: 180px;
+    border-radius: var(--r-lg);
+  }
+  .m-map-caption {
+    margin-top: 8px;
+  }
+  .detail-schools-group {
+    margin-top: 12px;
+  }
+
+  /* Landlord */
+  .avatar-circle {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--brand-100);
+    color: var(--brand);
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    flex: none;
+  }
+  .avatar-sm {
+    width: 40px;
+    height: 40px;
+    font-size: 14px;
+  }
+
+  /* Report button */
+  .m-report-wrap {
+    padding: 24px 16px 32px;
+  }
+  .m-report-btn {
+    padding: 0;
+    height: 44px;
+    color: var(--ink-2);
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  /* Similar listings */
+  .similar-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 16px;
+    margin-top: 12px;
+  }
+
+  /* Mobile Action Bar */
+  .m-call-btn {
+    width: 56px;
+    padding: 0;
+  }
+
+  /* Sheets & Lightbox */
+  .modal-root[hidden] {
+    display: none;
+  }
+  .detail-sheet .sh-body {
+    overflow-y: auto;
+  }
+  .report-opt {
+    cursor: pointer;
+    gap: 12px;
+  }
+  .report-opt input[type='radio'] {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--brand);
+    flex: none;
+  }
+  .report-textarea {
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--line-2);
+    font: inherit;
+    font-size: 15px;
+    color: var(--ink);
+    background: #fff;
+    resize: vertical;
+  }
+  .report-status {
+    margin-top: 10px;
+    font-weight: 500;
+  }
+
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 12px 0;
+    background: rgba(10, 24, 30, 0.94);
+    color: #fff;
+  }
+  .lb-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+  }
+  .lb-close {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .lb-stage {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    min-height: 0;
+    padding: 8px 0;
+  }
+  .lb-img {
+    width: 100%;
+    max-height: 85dvh;
+    object-fit: contain;
+    border-radius: 0;
+  }
+  .lb-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+    background: rgba(255, 255, 255, 0.9);
+    color: var(--ink);
+  }
+  .lb-prev {
+    left: 12px;
+  }
+  .lb-next {
+    right: 12px;
+  }
+  .lb-caption {
+    text-align: center;
+    color: #c9dce0;
+    padding: 0 12px;
+  }
+
+  /* Desktop >= 1024px */
+  @media (min-width: 1024px) {
+    .lightbox {
+      padding: 16px;
+    }
+    .lb-head,
+    .lb-caption {
+      padding: 0;
+    }
+    .lb-stage {
+      padding: 16px 0;
+    }
+    .lb-img {
+      width: auto;
+      max-width: 100%;
+      max-height: 75vh;
+      border-radius: var(--r-md);
+    }
+    .detail-page {
+      padding-bottom: 0;
+    }
+    .d-header,
+    .d-breadcrumb,
+    .d-gallery,
+    .d-aside,
+    .d-only-hr,
+    .d-checked-list,
+    .d-footer-wrap {
+      display: block;
+    }
+    .d-map-caption-row {
+      display: flex;
+    }
+    .m-gallery,
+    .m-price-block,
+    .m-only-inline,
+    .m-estimate-box,
+    .m-warn-wrap,
+    .m-checked-group,
+    .m-map-caption,
+    .m-school-ico,
+    .m-landlord-sec,
+    .m-report-wrap,
+    .m-actionbar {
+      display: none;
+    }
+    .d-nav a {
+      white-space: nowrap;
+    }
+    .detail-main {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 32px 0;
+    }
+    .d-breadcrumb a:hover {
+      color: var(--brand);
+      text-decoration: underline;
+    }
+
+    /* Desktop Gallery Mosaic */
+    .d-gallery-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr;
+      grid-template-rows: 220px 220px;
+      gap: 8px;
+      margin-top: 16px;
+      border-radius: var(--r-xl);
+      overflow: hidden;
+      position: relative;
+    }
+    .d-gallery-grid.single-photo {
+      grid-template-columns: 1fr;
+      grid-template-rows: 448px;
+    }
+    .d-gallery-grid.single-photo .d-gal-hero {
+      grid-row: span 1;
+    }
+    .d-gal-cell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      padding: 0;
+    }
+    .d-gal-hero {
+      grid-row: span 2;
+    }
+    .d-gal-cell img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .d-gal-play {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: rgba(18, 35, 42, 0.35);
+      color: #fff;
+    }
+    .d-gal-play-ic {
+      width: 48px;
+      height: 48px;
+    }
+    .d-gal-video-pill {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      height: 28px;
+    }
+    .d-gal-date {
+      position: absolute;
+      left: 16px;
+      bottom: 16px;
+    }
+    .d-gal-all {
+      position: absolute;
+      right: 16px;
+      bottom: 16px;
+      background: #fff;
+      box-shadow: var(--sh-2);
+    }
+
+    /* Desktop 2-col layout (1fr + 400px sticky aside) */
+    .detail-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 400px;
+      gap: 56px;
+      margin-top: 32px;
+      align-items: start;
+    }
+    .detail-main-col {
+      min-width: 0;
+    }
+    .detail-header {
+      padding: 0;
+    }
+    .detail-badges {
+      gap: 8px;
+    }
+    .detail-h1 {
+      font-size: 32px;
+      line-height: 40px;
+      letter-spacing: -0.02em;
+    }
+    .detail-location {
+      font-size: 16px;
+      line-height: 24px;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .detail-meta-badges {
+      margin-top: 16px;
+    }
+    .detail-meta-pill {
+      height: 30px;
+    }
+    .d-only-hr {
+      margin: 32px 0;
+    }
+    .detail-sec {
+      padding: 0;
+    }
+
+    /* Costs + Amenities: stacked 1024-1199px, 2-col >=1200px */
+    .detail-costs-amenities {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 32px;
+    }
+    @media (min-width: 1200px) {
+      .detail-costs-amenities {
+        grid-template-columns: 1fr 1fr;
+        gap: 40px;
+      }
+    }
+    .detail-costs-sec .group {
+      margin-top: 12px !important;
+    }
+    .detail-costs-sec .li {
+      min-height: 52px;
+      padding: 12px 16px;
+      gap: 12px;
+    }
+    .cost-ico {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+    }
+    .cost-name {
+      display: block;
+      font-size: 15px;
+      line-height: 22px;
+    }
+    .detail-costs-sec .li .subtle {
+      font-size: 13px;
+      margin-left: 0;
+    }
+    .amenities-grid {
+      gap: 14px 16px;
+      margin-top: 16px;
+    }
+    .detail-checked-sec {
+      margin-top: 32px;
+    }
+    .d-checked-list {
+      list-style: none;
+      margin-top: 12px;
+      display: grid;
+      gap: 10px;
+    }
+    .d-checked-row {
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    /* Map + Schools 2-col */
+    .detail-full-below {
+      width: 100%;
+      padding-bottom: 48px;
+    }
+    .detail-map-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 28px;
+      margin-top: 16px;
+    }
+    .detail-map-canvas {
+      height: 300px;
+    }
+    .detail-schools-group {
+      margin-top: 0;
+    }
+
+    /* Similar 3-col */
+    .similar-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 16px;
+    }
+
+    /* Sticky Aside */
+    .d-aside {
+      position: sticky;
+      top: 96px;
+    }
+    .d-aside-card {
+      padding: 24px;
+      box-shadow: var(--sh-2), inset 0 0 0 1px var(--line);
+    }
+    .d-aside-price {
+      font-size: 30px;
+      line-height: 36px;
+    }
+    .d-aside-unit {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--ink-2);
+    }
+    .d-estimate-box {
+      background: var(--brand-50);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-top: 16px;
+    }
+    .d-estimate-total {
+      font-size: 20px;
+      color: var(--brand);
+    }
+    .d-stepper-row {
+      margin-top: 10px;
+      gap: 8px;
+    }
+    .d-cta-book {
+      margin-top: 16px;
+      height: 52px;
+    }
+    .d-cta-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .d-aside-owner {
+      gap: 12px;
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+    }
+    .d-aside-links {
+      justify-content: center;
+      gap: 16px;
+      margin-top: 12px;
+    }
+    .d-aside-link {
+      color: var(--ink-2);
+    }
+    .d-aside-link.is-saved {
+      color: var(--danger);
+    }
+
+    /* Desktop centered sheet */
+    .detail-sheet {
+      width: 480px;
+      margin: 0;
+      border-radius: var(--r-xl);
+    }
+  }
+</style>

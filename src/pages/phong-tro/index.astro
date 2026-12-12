@@ -1,0 +1,261 @@
+---
+import { asc } from 'drizzle-orm';
+import { getHcmDistrictSummary } from '@/db/price-insights';
+import CollectionPage from '@/components/CollectionPage.astro';
+import { createDb } from '@/db';
+import { getAllAreasWithCounts, getCollectionListings } from '@/db/collections';
+import { schools } from '@/db/schema';
+import { parseCollectionUrlQuery } from '@/lib/collection-query';
+import { resolveCollectionRobots } from '@/lib/collections';
+
+const db = createDb(Astro.locals.runtime.env.DB);
+const cleanPath = '/phong-tro';
+const parsed = parseCollectionUrlQuery(Astro.url.searchParams);
+const rawQuery = Astro.url.searchParams.get('q')?.trim() ?? '';
+
+function normalizeSearchText(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase();
+}
+
+const [collectionResult, allAreas, allSchools] = await Promise.all([
+  getCollectionListings(db, {
+    priceMin: parsed.priceMin,
+    priceMax: parsed.priceMax,
+    areaM2Min: parsed.areaM2Min,
+    areaM2Max: parsed.areaM2Max,
+    furniture: parsed.furniture,
+    verified: parsed.verified,
+    sort: parsed.sort,
+  }),
+  getAllAreasWithCounts(db),
+  db
+    .select({
+      slug: schools.slug,
+      name: schools.name,
+      short_name: schools.short_name,
+    })
+    .from(schools)
+    .orderBy(asc(schools.name)),
+]);
+
+const normalizedQ = rawQuery ? normalizeSearchText(rawQuery) : '';
+const items = normalizedQ
+  ? collectionResult.items.filter((item) => {
+      const haystack = normalizeSearchText(
+        [
+          item.title,
+          item.ward_name,
+          item.area_name,
+          item.nearest_school_name ?? '',
+        ].join(' ')
+      );
+      return haystack.includes(normalizedQ);
+    })
+  : collectionResult.items;
+const totalCount = normalizedQ ? items.length : collectionResult.totalCount;
+const verifiedCount = normalizedQ
+  ? items.filter((item) => item.verified_landlord || item.is_managed).length
+  : collectionResult.verifiedCount;
+const stats = collectionResult.stats;
+
+const seo = resolveCollectionRobots({
+  cleanPath,
+  hasQueryParams: Astro.url.search.length > 0,
+  pageIndexRow: { state: 'index', override: 'index' },
+  allowIndex: true,
+});
+
+const now = new Date();
+const ictNow = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+const monthYear = `${String(ictNow.getUTCMonth() + 1).padStart(2, '0')}/${ictNow.getUTCFullYear()}`;
+const hubTitle = rawQuery
+  ? `Tìm phòng "${rawQuery}" · phongtrohcm.com`
+  : `Phòng trọ TPHCM (HCM) đã kiểm duyệt, giá rõ ràng ${monthYear} | phongtrohcm.com`;
+const hubDescription =
+  'Tìm phòng trọ TPHCM (HCM) đã kiểm duyệt, công khai 5 khoản chi phí: điện, nước, xe, wifi, rác. Chọn quận hoặc trường đại học phù hợp.';
+const hcmSummary = await getHcmDistrictSummary(db);
+---
+
+<CollectionPage
+  title={hubTitle}
+  description={hubDescription}
+  canonicalUrl={seo.canonicalUrl}
+  robots={seo.robots}
+  indexable={seo.indexable}
+  h1={rawQuery ? `Kết quả tìm "${rawQuery}"` : 'Phòng trọ TP.HCM'}
+  breadcrumbLabel={rawQuery ? `Tìm "${rawQuery}"` : 'Phòng trọ TP.HCM'}
+  searchLabel={rawQuery || 'TP.HCM'}
+  cleanPath={cleanPath}
+  items={items}
+  totalCount={totalCount}
+  verifiedCount={verifiedCount}
+  stats={stats}
+  wards={[]}
+  nearbyAreas={allAreas}
+  hcmSummary={hcmSummary}
+  seoIntro="Danh sách phòng trọ trên toàn TP.HCM được duyệt thủ công và ghi rõ 5 khoản chi phí hàng tháng: điện, nước, gửi xe, wifi và rác. Chọn quận hoặc trường đại học để thu hẹp tìm kiếm."
+  filters={parsed.filters}
+>
+  <article slot="hub-content" class="hub-seo-article">
+    <h2>Phòng trọ TP.HCM đáng tin — Minh bạch từ giá thuê đến chi phí</h2>
+    <p>
+      Tìm phòng trọ tại TP.HCM thường khiến người đi làm và sinh viên mất nhiều thời gian vì tin đăng thiếu thông tin,
+      ảnh không đúng thực tế hoặc phát sinh chi phí ngoài thỏa thuận ban đầu. <strong>phongtrohcm.com</strong> được xây
+      dựng với tiêu chí “phòng trọ đáng tin”: mỗi tin đăng đều được kiểm duyệt thủ công trước khi hiển thị, ghi rõ địa
+      chỉ khu vực, diện tích, tình trạng nội thất và đặc biệt là công khai đầy đủ các khoản chi phí hàng tháng để bạn
+      dễ dàng so sánh trước khi đi xem phòng.
+    </p>
+    <p>
+      Hiện hệ thống đang tổng hợp <strong>{totalCount}</strong> phòng trọ đang trống trên toàn thành phố, tất cả đều do người đăng đã xác minh số điện thoại bằng mã OTP và được kiểm duyệt thủ công. Bạn có thể lọc nhanh theo khu vực quận/huyện,
+      mức giá mong muốn hoặc chọn tìm phòng gần trường đại học để rút ngắn thời gian di chuyển mỗi ngày.
+    </p>
+
+    <h3>Quy trình kiểm duyệt phòng trọ trên phongtrohcm.com</h3>
+    <p>
+      Khác với các trang rao vặt mở hoàn toàn, mọi người đăng trên phongtrohcm.com đều phải xác minh số điện thoại qua OTP và tin đăng phải qua bước kiểm duyệt thủ công trước khi hiển thị. Hình ảnh phòng, giá thuê niêm yết và các khoản chi phí được kiểm tra để hạn chế tình trạng “treo đầu dê bán thịt chó”. Những phòng của đối tác ký gửi có nhãn “Do phongtrohcm.com quản lý” sẽ được hỗ trợ dẫn xem phòng trực tiếp, giúp bạn yên tâm hơn khi đặt lịch hẹn.
+    </p>
+
+    <h3>5 khoản chi phí hàng tháng cần nắm rõ trước khi thuê</h3>
+    <p>
+      Khi tính toán ngân sách thuê phòng trọ TP.HCM, giá thuê phòng niêm yết chỉ là một phần. Bạn nên kiểm tra kỹ 5
+      khoản chi phí phổ biến sau để ước lượng đúng tổng tiền cần trả mỗi tháng:
+    </p>
+    <ul>
+      <li>
+        <strong>Tiền thuê phòng cố định:</strong> Tùy thuộc vào loại hình (phòng truyền thống, phòng có gác lửng, studio
+        hoặc căn hộ dịch vụ mini), diện tích và mức độ hoàn thiện nội thất như máy lạnh, tủ lạnh, máy giặt, kệ bếp.
+      </li>
+      <li>
+        <strong>Tiền điện sinh hoạt:</strong> Thường tính theo chỉ số công tơ riêng của từng phòng. Bạn nên hỏi rõ đơn
+        giá mỗi kWh và kiểm tra vị trí đồng hồ điện ngay khi đi xem phòng.
+      </li>
+      <li>
+        <strong>Tiền nước sinh hoạt:</strong> Có thể tính theo đầu người hàng tháng hoặc theo khối (m³) tùy quy định từng
+        nhà trọ. Trên mỗi trang chi tiết phòng của phongtrohcm.com đều ghi rõ cách tính này.
+      </li>
+      <li>
+        <strong>Phí wifi và thu gom rác:</strong> Một số nhà trọ tính gộp vào phí dịch vụ chung, số khác tách riêng theo
+        phòng hoặc theo người. Việc công khai sẵn giúp bạn tránh bất ngờ ở kỳ thanh toán đầu tiên.
+      </li>
+      <li>
+        <strong>Phí gửi xe:</strong> Nếu bạn di chuyển bằng xe máy hoặc xe đạp điện, hãy kiểm tra sức chứa bãi xe, có bảo
+        vệ hay camera an ninh không và mức phí giữ xe hàng tháng (hoặc miễn phí nếu nhà trọ hỗ trợ).
+      </li>
+    </ul>
+
+    <h3>Cách chọn quận phù hợp với nhu cầu học tập và làm việc</h3>
+    <p>
+      TP.HCM có đặc thù giao thông đông đúc vào giờ cao điểm, vì vậy chọn đúng khu vực sẽ giúp bạn tiết kiệm đáng kể thời
+      gian và chi phí đi lại. Nếu bạn học tập hoặc làm việc quanh khu vực trung tâm, các quận như Bình Thạnh, Phú Nhuận,
+      Quận 3, Quận 10 hoặc Quận 5 giúp kết nối nhanh sang Quận 1 mà vẫn có nhiều lựa chọn phòng trọ với mức giá đa dạng.
+    </p>
+    <p>
+      Với sinh viên các trường đại học lớn hoặc người làm việc tại khu công nghệ, khu chế xuất, những khu vực như TP.
+      Thủ Đức, Gò Vấp, Tân Bình, Quận 7, Quận 6 hay Bình Tân thường có không gian sống thoáng hơn, nhiều dãy trọ mới xây
+      có thang máy, khóa vân tay và giờ giấc tự do. Bạn có thể bấm trực tiếp vào từng quận bên dưới để xem danh sách
+      phòng đang có sẵn.
+    </p>
+
+    <h3>Kinh nghiệm xem phòng thực tế trước khi đặt cọc</h3>
+    <p>
+      Dù thông tin trên mạng rõ ràng đến đâu, bạn vẫn nên dành thời gian đến xem phòng trực tiếp vào ban ngày hoặc giờ
+      tan tầm để đánh giá đúng ánh sáng tự nhiên, độ thông thoáng, tiếng ồn xung quanh và tình trạng ngập nước khi mưa lớn.
+      Khi xem phòng, hãy kiểm tra áp lực nước, điều hòa, khóa cửa, lối thoát hiểm và hỏi rõ quy định về giờ giấc, khách
+      đến chơi cũng như điều kiện hoàn cọc khi kết thúc hợp đồng. Tuyệt đối không chuyển tiền đặt cọc giữ phòng khi chưa
+      trực tiếp kiểm tra phòng và xác nhận người ký hợp đồng.
+    </p>
+    <p>
+      Bạn có thể tham khảo thêm các bài viết hướng dẫn chi tiết tại chuyên mục{' '}
+      <a href="/cam-nang">Cẩm nang thuê trọ TP.HCM</a> để chuẩn bị checklist đầy đủ trước ngày chuyển vào ở.
+    </p>
+
+    <h3>Tìm phòng trọ theo quận/huyện TP.HCM</h3>
+    <div class="hub-links-grid">
+      {
+        allAreas.map((area) => (
+          <a href={`/phong-tro/${area.slug}`} class="hub-link-pill">
+            <span>{area.name}</span>
+            {area.count > 0 && <span class="count num">{area.count}</span>}
+          </a>
+        ))
+      }
+    </div>
+
+    <h3>Tìm phòng trọ gần các trường đại học tại TP.HCM</h3>
+    <div class="hub-links-grid">
+      {
+        allSchools.map((school) => (
+          <a href={`/phong-tro/gan-${school.slug}`} class="hub-link-pill">
+            <span>{school.short_name || school.name}</span>
+          </a>
+        ))
+      }
+    </div>
+  </article>
+</CollectionPage>
+
+<style>
+  .hub-seo-article {
+    margin-top: 32px;
+    padding-top: 24px;
+    border-top: 1px solid var(--line);
+    display: grid;
+    gap: 14px;
+    color: var(--ink-2);
+    font-size: 15px;
+    line-height: 24px;
+  }
+  .hub-seo-article h2 {
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .hub-seo-article h3 {
+    font-size: 17px;
+    line-height: 24px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-top: 8px;
+  }
+  .hub-seo-article ul {
+    padding-left: 20px;
+    display: grid;
+    gap: 8px;
+  }
+  .hub-seo-article a {
+    color: var(--brand);
+    font-weight: 500;
+  }
+  .hub-links-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .hub-link-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: #fff;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--ink) !important;
+    text-decoration: none;
+  }
+  .hub-link-pill:hover {
+    border-color: var(--brand);
+    background: var(--brand-50);
+  }
+  .hub-link-pill .count {
+    color: var(--ink-3);
+    font-size: 12px;
+  }
+</style>

@@ -1,0 +1,543 @@
+---
+import TopBar from '@/components/ui/TopBar.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { createDb } from '@/db';
+import {
+  ARTICLE_CATEGORY_LABELS,
+  articleHref,
+  buildArticleJsonLd,
+  buildArticleSeoMeta,
+  buildCamNangBreadcrumb,
+  buildCoverSrcSet,
+  CAM_NANG_BASE,
+  coverMediaUrl,
+  renderArticleMarkdown,
+} from '@/lib/cam-nang';
+import { areaCollectionHref } from '@/lib/home-helpers';
+import { formatPriceTrieu } from '@/lib/seo';
+import { getArticlePageData } from '@/server/cam-nang';
+
+const { slug } = Astro.params;
+const db = createDb(Astro.locals.runtime.env.DB);
+const data = slug ? await getArticlePageData(db, slug) : null;
+
+if (!data) {
+  Astro.response.status = 404;
+  return Astro.rewrite('/404');
+}
+
+const { article, indexability, related, real_data: realData } = data;
+
+// Draft and unpublished articles stay reachable to admins only via /admin;
+// publicly they are gone. Choose 404 (not 410) — same rule as draft.
+if (article.status !== 'published') {
+  Astro.response.status = 404;
+  return Astro.rewrite('/404');
+}
+
+const seo = buildArticleSeoMeta(article);
+const robots = indexability.indexable ? undefined : 'noindex, follow';
+if (robots) {
+  Astro.response.headers.set('X-Robots-Tag', robots);
+}
+
+const categoryLabel = ARTICLE_CATEGORY_LABELS[article.category];
+const canonicalUrl = `https://phongtrohcm.com${articleHref(article.slug)}`;
+
+const formatDate = (ts: number | null) => {
+  if (!ts) return '';
+  const ict = new Date(ts * 1000 + 7 * 60 * 60 * 1000);
+  return `${String(ict.getUTCDate()).padStart(2, '0')}/${String(ict.getUTCMonth() + 1).padStart(2, '0')}/${ict.getUTCFullYear()}`;
+};
+
+const articleJsonLd = buildArticleJsonLd({
+  slug: article.slug,
+  title: article.title,
+  excerpt: article.excerpt,
+  coverR2Key: article.cover_r2_key,
+  publishedAt: article.published_at,
+  updatedAt: article.updated_at,
+});
+const breadcrumbJsonLd = buildCamNangBreadcrumb([
+  { name: 'Trang chủ', url: 'https://phongtrohcm.com/' },
+  { name: 'Cẩm nang thuê trọ', url: 'https://phongtrohcm.com/cam-nang' },
+  { name: categoryLabel, url: `${CAM_NANG_BASE}?category=${article.category}` },
+  { name: article.title, url: canonicalUrl },
+]);
+
+const bodyHtml = renderArticleMarkdown(article.body_md);
+---
+
+<BaseLayout
+  title={seo.title}
+  description={seo.description}
+  robots={robots}
+  ogType="article"
+  ogImage={article.cover_r2_key ? coverMediaUrl(article.cover_r2_key, 960) : undefined}
+  ogImageAlt={article.cover_alt ?? article.title}
+  canonicalUrl={canonicalUrl}
+  jsonLd={[articleJsonLd, breadcrumbJsonLd]}
+  hasTabBar={true}
+>
+  <div class="sp-mobile-chrome">
+    <TopBar />
+  </div>
+
+  <DesktopHeader active="guide" />
+
+  <main class="cn-main">
+    <nav class="sp-crumb t-cap subtle" aria-label="Đường dẫn">
+      <a href="/">Trang chủ</a>
+      <span aria-hidden="true">/</span>
+      <a href={CAM_NANG_BASE}>Cẩm nang</a>
+      <span aria-hidden="true">/</span>
+      <span class="crumb-title">{article.title}</span>
+    </nav>
+
+    <article class="cn-article">
+      <header class="cn-head">
+        <p class="t-cap subtle cn-cat">
+          <a href={`${CAM_NANG_BASE}?category=${article.category}`}>{categoryLabel}</a>
+        </p>
+        <h1 class="t-display">{article.title}</h1>
+        <p class="cn-excerpt">{article.excerpt}</p>
+        <p class="t-cap subtle cn-byline">
+          phongtrohcm.com
+          {
+            article.published_at && (
+              <span>
+                {' · '}
+                {formatDate(article.published_at)}
+              </span>
+            )
+          }
+        </p>
+      </header>
+
+      {
+        article.cover_r2_key && (
+          <figure class="cn-cover">
+            <img
+              src={coverMediaUrl(article.cover_r2_key, 480)}
+              srcset={buildCoverSrcSet(article.cover_r2_key)}
+              sizes="(max-width: 767px) calc(100vw - 32px), 680px"
+              alt={article.cover_alt ?? article.title}
+              width="960"
+              height="540"
+              loading="eager"
+            />
+            {article.cover_alt && <figcaption class="t-cap subtle">{article.cover_alt}</figcaption>}
+          </figure>
+        )
+      }
+
+      {
+        realData.area && (
+          <aside class="cn-data" data-testid="cn-real-data">
+            <h2 class="cn-data-title">Dữ liệu khu vực {realData.area.name}</h2>
+            <div class="cn-data-grid">
+              {realData.area.listing_count > 0 && (
+                <div class="cn-data-item">
+                  <b>{realData.area.listing_count} phòng</b>
+                  <span class="t-cap subtle">Tin đang hoạt động</span>
+                </div>
+              )}
+              {realData.area.median_price_vnd && (
+                <div class="cn-data-item">
+                  <b>{formatPriceTrieu(realData.area.median_price_vnd)} triệu/tháng</b>
+                  <span class="t-cap subtle">Giá trung bình</span>
+                </div>
+              )}
+            </div>
+            {
+              realData.area.histogram.some((h) => h.count > 0) && (
+                <ul class="cn-hist" aria-label="Phân bố giá">
+                  {realData.area.histogram.map((h) => (
+                    <li>
+                      <span>{h.label}</span>
+                      <b>{h.count} tin</b>
+                    </li>
+                  ))}
+                </ul>
+              )
+            }
+            {
+              realData.area.listing_count > 0 && (
+                <a
+                  class="btn btn-outline btn-sm"
+                  href={areaCollectionHref(realData.area.slug)}
+                  data-testid="cn-area-link"
+                >
+                  Xem {realData.area.listing_count} phòng trọ {realData.area.name} →
+                </a>
+              )
+            }
+          </aside>
+        )
+      }
+
+      {
+        realData.school && (
+          <aside class="cn-data" data-testid="cn-school-data">
+            <h2 class="cn-data-title">Phòng trọ gần {realData.school.short_name}</h2>
+            <p class="cn-data-note">
+              Danh sách phòng trọ trong bán kính 3 km quanh {realData.school.short_name} (
+              {realData.school.area_name}), cập nhật liên tục.
+            </p>
+            <div class="cn-data-grid">
+              {realData.school.listing_count > 0 && (
+                <div class="cn-data-item">
+                  <b>{realData.school.listing_count} phòng</b>
+                  <span class="t-cap subtle">Tin đang hoạt động</span>
+                </div>
+              )}
+            </div>
+            <a class="btn btn-outline btn-sm" href={realData.school.collection_href} data-testid="cn-school-link">
+              Xem phòng trọ gần {realData.school.short_name} →
+            </a>
+          </aside>
+        )
+      }
+
+      <div class="cn-body" set:html={bodyHtml} />
+
+      <footer class="cn-article-foot">
+        <p class="t-cap subtle">Cập nhật {formatDate(article.updated_at)} · phongtrohcm.com</p>
+      </footer>
+    </article>
+
+    {
+      related.length > 0 && (
+        <section class="cn-related" aria-label="Bài viết liên quan">
+          <h2 class="t-title2">Bài viết liên quan</h2>
+          <div class="cn-related-grid">
+            {related.map((rel) => (
+              <a class="cn-rel-card" href={articleHref(rel.slug)} data-testid="cn-related">
+                <p class="t-cap subtle">{ARTICLE_CATEGORY_LABELS[rel.category]}</p>
+                <h3>{rel.title}</h3>
+                <p class="cn-rel-excerpt">{rel.excerpt}</p>
+              </a>
+            ))}
+          </div>
+        </section>
+      )
+    }
+
+    <section class="cn-links" aria-label="Liên kết nhanh">
+      <a href="/phong-tro">Phòng trọ theo quận →</a>
+      <a href="/gan-truong">Phòng trọ gần trường →</a>
+      <a href={CAM_NANG_BASE}>Tất cả bài cẩm nang →</a>
+    </section>
+  </main>
+
+  <Footer />
+
+  <div class="sp-mobile-chrome">
+    <TabBar active="search" />
+  </div>
+</BaseLayout>
+
+<style>
+  /* Match StaticPage: desktop chrome hidden on mobile, shown ≥1024px below. */
+  .cn-main {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 16px;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .cn-main :global(.sp-crumb) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .cn-main :global(.sp-crumb a) {
+    color: var(--brand);
+    font-weight: 500;
+  }
+  .crumb-title {
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cn-article {
+    margin-top: 12px;
+  }
+  .cn-head {
+    display: grid;
+    gap: 8px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .cn-cat :global(a) {
+    color: var(--brand);
+    font-weight: 600;
+  }
+  .cn-head :global(.t-display) {
+    font-size: 28px;
+    line-height: 36px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .cn-excerpt {
+    font-size: 16px;
+    line-height: 24px;
+    color: var(--ink-2);
+  }
+  .cn-byline {
+    margin-top: 2px;
+  }
+  .cn-cover {
+    margin-top: 16px;
+  }
+  .cn-cover img {
+    width: 100%;
+    height: auto;
+    border-radius: var(--r-md);
+    display: block;
+    background: var(--brand-50);
+  }
+  .cn-cover :global(figcaption) {
+    margin-top: 6px;
+  }
+  .cn-data {
+    margin-top: 16px;
+    background: var(--brand-50);
+    border-radius: var(--r-md);
+    padding: 16px;
+    display: grid;
+    gap: 12px;
+  }
+  .cn-data-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--ink);
+    margin: 0;
+  }
+  .cn-data-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .cn-data-item {
+    display: grid;
+    gap: 2px;
+  }
+  .cn-data-item b {
+    font-size: 19px;
+    line-height: 26px;
+    color: var(--brand-press);
+  }
+  .cn-data-item :global(span) {
+    font-size: 12px;
+  }
+  .cn-data-note {
+    font-size: 14px;
+    line-height: 21px;
+    color: var(--ink-2);
+    margin: 0;
+  }
+  .cn-hist {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 6px;
+  }
+  .cn-hist li {
+    display: flex;
+    justify-content: space-between;
+    font-size: 14px;
+    color: var(--ink-2);
+  }
+  .cn-data :global(.btn) {
+    justify-self: start;
+  }
+  .cn-body {
+    margin-top: 20px;
+    max-width: 68ch;
+  }
+  .cn-body :global(h2) {
+    font-size: 22px;
+    line-height: 30px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+    margin: 28px 0 10px;
+  }
+  .cn-body :global(h3) {
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 24px 0 8px;
+  }
+  .cn-body :global(h4) {
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 20px 0 8px;
+  }
+  .cn-body :global(p) {
+    font-size: 16px;
+    line-height: 25px;
+    color: var(--ink-2);
+    margin-bottom: 14px;
+  }
+  .cn-body :global(ul),
+  .cn-body :global(ol) {
+    padding-left: 22px;
+    margin-bottom: 14px;
+    display: grid;
+    gap: 8px;
+    font-size: 16px;
+    line-height: 24px;
+    color: var(--ink-2);
+  }
+  .cn-body :global(a) {
+    color: var(--brand);
+    font-weight: 500;
+  }
+  .cn-body :global(strong) {
+    color: var(--ink);
+  }
+  .cn-body :global(blockquote) {
+    border-left: 3px solid var(--brand);
+    background: var(--brand-50);
+    border-radius: 0 var(--r-sm) var(--r-sm) 0;
+    padding: 12px 16px;
+    margin: 0 0 14px;
+  }
+  .cn-body :global(blockquote p) {
+    margin: 0;
+  }
+  .cn-body :global(code) {
+    background: var(--canvas);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-size: 14px;
+  }
+  .cn-body :global(pre) {
+    background: var(--canvas);
+    border-radius: var(--r-sm);
+    padding: 12px 16px;
+    overflow-x: auto;
+    margin-bottom: 14px;
+  }
+  .cn-body :global(pre code) {
+    background: none;
+    padding: 0;
+  }
+  .cn-body :global(img) {
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--r-sm);
+    display: block;
+    margin: 8px 0 14px;
+  }
+  .cn-body :global(hr) {
+    border: 0;
+    border-top: 1px solid var(--line);
+    margin: 24px 0;
+  }
+  .cn-body :global(.md-table-wrap) {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin-bottom: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+  }
+  .cn-body :global(table) {
+    border-collapse: collapse;
+    min-width: 480px;
+    width: 100%;
+    font-size: 14px;
+  }
+  .cn-body :global(th) {
+    text-align: left;
+    background: var(--brand-50);
+    color: var(--ink);
+    font-weight: 600;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line-2);
+  }
+  .cn-body :global(td) {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .cn-article-foot {
+    margin-top: 20px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .cn-related {
+    margin-top: 28px;
+  }
+  .cn-related :global(.t-title2) {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .cn-related-grid {
+    display: grid;
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .cn-rel-card {
+    background: #fff;
+    border-radius: var(--r-md);
+    padding: 14px 16px;
+    box-shadow: var(--sh-1);
+    text-decoration: none;
+    display: grid;
+    gap: 4px;
+  }
+  .cn-rel-card :global(h3) {
+    font-size: 15px;
+    line-height: 21px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .cn-rel-excerpt {
+    font-size: 13px;
+    line-height: 19px;
+    color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .cn-links {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+  .cn-links a {
+    color: var(--brand);
+    font-weight: 500;
+  }
+  @media (min-width: 1024px) {
+    .sp-mobile-chrome {
+      display: none;
+    }
+    .cn-main {
+      padding: 28px 32px 64px;
+    }
+    .cn-related-grid {
+      grid-template-columns: repeat(3, 1fr);
+    }
+  }
+</style>

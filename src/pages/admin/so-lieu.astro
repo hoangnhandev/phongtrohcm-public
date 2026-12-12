@@ -1,0 +1,210 @@
+---
+import AdminShell from '@/components/AdminShell.astro';
+import { createDb } from '@/db';
+import { getAdminOpsSidebarCounts, getAdminWeeklyStats } from '@/server/admin-ops';
+import { getSessionUser } from '@/server/auth';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const daysRaw = Number(Astro.url.searchParams.get('days'));
+const daysParam = daysRaw === 30 || daysRaw === 14 ? daysRaw : 7;
+const monthParam = Astro.url.searchParams.get('month')?.trim() || undefined;
+
+const [sidebar, stats] = await Promise.all([
+  getAdminOpsSidebarCounts(db),
+  getAdminWeeklyStats(db, { days: daysParam, month: monthParam }),
+]);
+
+function formatVnd(amount: number): string {
+  return `${amount.toLocaleString('vi-VN')} đ`;
+}
+---
+
+<AdminShell
+  title="Số liệu tuần — Quản trị phongtrohcm.com"
+  pageHeading="Số liệu tuần"
+  activeNav="so-lieu"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={sidebar}
+>
+  <div slot="topbar-right" class="ops-topbar-controls">
+    <form method="get" action="/admin/so-lieu" class="ops-topbar-controls">
+      <select
+        name="days"
+        class="adm-queue-partner-select"
+        aria-label="Khoảng thời gian"
+        onchange="this.form.submit()"
+      >
+        <option value="7" selected={daysParam === 7}>7 ngày qua</option>
+        <option value="14" selected={daysParam === 14}>14 ngày qua</option>
+        <option value="30" selected={daysParam === 30}>30 ngày qua</option>
+      </select>
+      <input
+        type="month"
+        name="month"
+        class="adm-month-input"
+        value={stats.month}
+        aria-label="Tháng xuất CSV đối tác"
+        onchange="this.form.submit()"
+      />
+      <a href={stats.combinedCsvUrl} class="btn btn-primary btn-sm" id="stats-export-all-csv">
+        Xuất CSV tất cả đối tác ({stats.month})
+      </a>
+    </form>
+  </div>
+
+  <div class="ops-grid">
+    <section class="ops-kpi-grid" aria-label="Chỉ số tổng quan">
+      <div class="ops-kpi">
+        <span class="ops-kpi-label">Tin mới (thật)</span>
+        <strong class="ops-kpi-val">{stats.summary.newListingsReal}</strong>
+      </div>
+      <div class="ops-kpi">
+        <span class="ops-kpi-label">Tin đang hiển thị</span>
+        <strong class="ops-kpi-val">{stats.summary.activeListings}</strong>
+      </div>
+      <div class="ops-kpi">
+        <span class="ops-kpi-label">Tổng lead ({stats.periodDays} ngày)</span>
+        <strong class="ops-kpi-val">{stats.summary.leadsTotal}</strong>
+      </div>
+      <div class="ops-kpi">
+        <span class="ops-kpi-label">Chốt thuê / Cọc</span>
+        <strong class="ops-kpi-val">
+          {stats.summary.closedWon} / {stats.summary.deposits}
+        </strong>
+      </div>
+      <div class="ops-kpi">
+        <span class="ops-kpi-label">Hoa hồng ghi nhận</span>
+        <strong class="ops-kpi-val">{formatVnd(stats.summary.commissionVnd)}</strong>
+      </div>
+      <div class="ops-kpi">
+        <span class="ops-kpi-label">Trang đủ chuẩn index</span>
+        <strong class="ops-kpi-val">{stats.summary.indexablePages}</strong>
+      </div>
+    </section>
+
+    <div class="ops-two-col">
+      <section class="ops-card ops-card-table">
+        <div class="ops-card-head">
+          <h2 class="ops-card-title">Lead theo nguồn &amp; Lịch xem</h2>
+        </div>
+        <div class="ops-table-wrap">
+          <table class="ops-table">
+            <thead>
+              <tr>
+                <th>Hạng mục</th>
+                <th>Số lượng</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Đặt lịch xem</td><td>{stats.summary.leadsBySource.booking ?? 0}</td></tr>
+              <tr><td>Nhấn Zalo</td><td>{stats.summary.leadsBySource.zalo_click ?? 0}</td></tr>
+              <tr><td>Nhấn Gọi</td><td>{stats.summary.leadsBySource.call_click ?? 0}</td></tr>
+              <tr><td>Ký gửi phòng</td><td>{stats.summary.leadsBySource.consign_form ?? 0}</td></tr>
+              <tr><td>Hotline thủ công</td><td>{stats.summary.leadsBySource.hotline_manual ?? 0}</td></tr>
+              <tr><td>Lịch xem chờ / đã xác nhận</td><td>{stats.summary.viewings.scheduled} / {stats.summary.viewings.confirmed}</td></tr>
+              <tr><td>Đã xem / Không đến</td><td>{stats.summary.viewings.done} / {stats.summary.viewings.noShow}</td></tr>
+              <tr><td>Tin gắn cờ / Từ chối</td><td>{stats.summary.flaggedCount} / {stats.summary.rejectedCount}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="ops-card ops-card-table">
+        <div class="ops-card-head">
+          <h2 class="ops-card-title">Top 10 tin nhiều lượt xem ({stats.periodDays} ngày)</h2>
+        </div>
+        <div class="ops-table-wrap">
+          <table class="ops-table">
+            <thead>
+              <tr>
+                <th>Tin đăng</th>
+                <th>Lượt xem</th>
+                <th>Liên hệ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                stats.topPages.length === 0 ? (
+                  <tr>
+                    <td colspan="3" class="ops-empty-cell">Chưa có dữ liệu lượt xem trong kỳ.</td>
+                  </tr>
+                ) : (
+                  stats.topPages.map((p) => (
+                    <tr>
+                      <td>
+                        <a href={p.path} target="_blank" rel="noopener noreferrer">{p.title}</a>
+                      </td>
+                      <td>{p.views}</td>
+                      <td>{p.inquiries}</td>
+                    </tr>
+                  ))
+                )
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <section class="ops-card ops-card-table">
+      <div class="ops-card-head">
+        <h2 class="ops-card-title">Phân tích theo nhà trọ đối tác</h2>
+        <span class="ops-sub" style="margin:0;">Tháng xuất báo cáo: {stats.month}</span>
+      </div>
+      <div class="ops-table-wrap">
+        <table class="ops-table ops-table-wide">
+          <thead>
+            <tr>
+              <th>Đối tác</th>
+              <th>Tin đang mở</th>
+              <th>Lượt xem</th>
+              <th>Lead</th>
+              <th>Lịch xem</th>
+              <th>Chốt thuê</th>
+              <th>Hoa hồng</th>
+              <th>CSV tháng</th>
+            </tr>
+          </thead>
+          <tbody>
+            {
+              stats.perPartner.length === 0 ? (
+                <tr>
+                  <td colspan="8" class="ops-empty-cell">Chưa có đối tác nào.</td>
+                </tr>
+              ) : (
+                stats.perPartner.map((p) => (
+                  <tr>
+                    <td>
+                      <a href={`/admin/doi-tac/${p.id}`}>{p.name}</a>
+                    </td>
+                    <td>{p.activeListings}</td>
+                    <td>{p.views}</td>
+                    <td>{p.leads}</td>
+                    <td>{p.viewings}</td>
+                    <td>{p.closedWon}</td>
+                    <td>{formatVnd(p.commissionVnd)}</td>
+                    <td>
+                      <a href={p.csvUrl} class="adm-btn adm-btn-secondary">
+                        Tải CSV
+                      </a>
+                    </td>
+                  </tr>
+                ))
+              )
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</AdminShell>

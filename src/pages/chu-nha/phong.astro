@@ -1,0 +1,599 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import Icon from '@/components/Icon.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import TopBar from '@/components/ui/TopBar.astro';
+import { createDb } from '@/db';
+import { formatMyListingPrice, formatStatCount } from '@/lib/my-listings';
+import { getSessionUser } from '@/server/auth';
+import { listLandlordLeads, listLandlordListings } from '@/server/my-listings';
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const d1 = runtimeEnv?.DB;
+
+if (!d1) {
+  return new Response('Database unavailable', { status: 500 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+
+if (!user) {
+  const returnTo = encodeURIComponent(`${Astro.url.pathname}${Astro.url.search}`);
+  return Astro.redirect(`/chu-nha?return_to=${returnTo}`);
+}
+
+const [{ items, counts }, leads] = await Promise.all([
+  listLandlordListings(db, user),
+  listLandlordLeads(db, user),
+]);
+
+function getStatusMeta(status: string): {
+  badgeClass: string;
+  label: string;
+  icon: 'check-circle' | 'clock' | null;
+} {
+  switch (status) {
+    case 'active':
+      return { badgeClass: 'badge badge-ok', label: 'Đang hiển thị', icon: 'check-circle' };
+    case 'pending':
+      return {
+        badgeClass: 'badge badge-warn',
+        label: 'Chờ duyệt · dự kiến trong 2 giờ',
+        icon: 'clock',
+      };
+    case 'rented':
+      return { badgeClass: 'badge badge-neutral', label: 'Đã cho thuê', icon: null };
+    case 'stale':
+      return { badgeClass: 'badge badge-warn', label: 'Tạm ẩn · cần xác nhận', icon: 'clock' };
+    case 'rejected':
+      return { badgeClass: 'badge badge-danger', label: 'Cần chỉnh sửa', icon: null };
+    case 'admin_hidden':
+      return { badgeClass: 'badge badge-danger', label: 'Bị ẩn bởi quản trị', icon: null };
+    default:
+      return { badgeClass: 'badge badge-neutral', label: 'Bản nháp', icon: null };
+  }
+}
+
+function getViewingBadge(status: string | null): string {
+  switch (status) {
+    case 'confirmed':
+      return 'Đã xác nhận lịch';
+    case 'done':
+      return 'Đã xem phòng';
+    case 'requested':
+      return 'Chờ xác nhận lịch';
+    case 'no_show':
+      return 'Không đến';
+    case 'cancelled':
+      return 'Đã hủy';
+    default:
+      return 'Quan tâm';
+  }
+}
+---
+
+<BaseLayout title="Phòng của tôi — phongtrohcm.com" robots="noindex, nofollow">
+  <div class="page has-tabbar">
+    <div class="mobile-only">
+      <TopBar />
+    </div>
+
+    <DesktopHeader />
+
+    <main class="ml-shell">
+      <div class="largetitle row between">
+        <h1>Phòng của tôi</h1>
+        <a class="btn btn-primary btn-sm" href="/chu-nha/dang-tin?new=1">
+          <Icon name="plus" size="sm" />
+          Đăng phòng
+        </a>
+      </div>
+
+      <div class="chips scroll ml-chips" role="tablist" aria-label="Lọc trạng thái tin">
+        <button type="button" class="chip on" role="tab" aria-selected="true" data-filter="all">
+          <span>Tất cả <span data-count="all">{counts.all}</span></span>
+        </button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-filter="active">
+          <span>Đang hiển thị <span data-count="active">{counts.active}</span></span>
+        </button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-filter="pending">
+          <span>Chờ duyệt <span data-count="pending">{counts.pending}</span></span>
+        </button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-filter="rented">
+          <span>Đã cho thuê <span data-count="rented">{counts.rented}</span></span>
+        </button>
+        {
+          counts.draft > 0 && (
+            <button type="button" class="chip" role="tab" aria-selected="false" data-filter="draft">
+              <span>Bản nháp <span data-count="draft">{counts.draft}</span></span>
+            </button>
+          )
+        }
+      </div>
+
+      <div class="ml-list" data-listings-container>
+        {
+          items.length === 0 ? (
+            <div class="group ml-empty">
+              <div class="li" style="flex-direction:column;align-items:center;text-align:center;padding:32px 16px;gap:10px">
+                <div class="t-title">Chưa có phòng nào</div>
+                <p class="t-foot subtle" style="margin:0;max-width:300px">
+                  Đăng tin phòng trọ minh bạch chi phí để nhận lịch xem từ người thuê thật.
+                </p>
+                <a class="btn btn-primary btn-sm" href="/chu-nha/dang-tin?new=1" style="margin-top:6px">
+                  <Icon name="plus" size="sm" />
+                  Đăng phòng đầu tiên
+                </a>
+              </div>
+            </div>
+          ) : (
+            items.map((item, idx) => {
+              const meta = getStatusMeta(item.status);
+              const isRented = item.status === 'rented';
+              const publicHref = `/phong/${item.slug}-${item.public_id}`;
+              return (
+                <article
+                  class="group"
+                  data-listing-card
+                  data-id={item.id}
+                  data-status={item.status}
+                  data-public-href={publicHref}
+                  data-title={item.title}
+                >
+                  <div class="li" style="align-items:flex-start;padding:12px">
+                    <img
+                      class="ml-thumb"
+                      src={item.cover_url ?? '/brand/logo-icon.svg'}
+                      alt=""
+                      width="84"
+                      height="72"
+                    />
+                    <div class="grow">
+                      <span class={meta.badgeClass} data-status-badge>
+                        {meta.icon && <Icon name={meta.icon} />}
+                        <span>{meta.label}</span>
+                      </span>
+                      <div class="t-foot" style="font-weight:600;margin-top:6px">
+                        {item.title}
+                      </div>
+                      <div class="t-cap subtle num" style="margin-top:2px">
+                        {formatMyListingPrice(item.price_month)}
+                        {item.ward_name ? ` · ${item.ward_name}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="iconbtn"
+                      aria-label="Tùy chọn"
+                      style="margin:-8px -8px 0 0"
+                      data-options-btn
+                      data-listing-id={item.id}
+                    >
+                      <svg
+                        class="ic"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <g
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                        >
+                          <circle cx="12" cy="12" r="1" />
+                          <circle cx="19" cy="12" r="1" />
+                          <circle cx="5" cy="12" r="1" />
+                        </g>
+                      </svg>
+                    </button>
+                  </div>
+
+                  {item.admin_note && (
+                    <div
+                      class:list={[
+                        'li',
+                        item.admin_note_kind === 'rejected' ? 'ml-admin-note-reject' : 'ml-admin-note-changes',
+                      ]}
+                      role="status"
+                      style="background: var(--warn-bg, #fff7ed); color: var(--warn-ink, #9a3412); padding: 10px 14px; font-size: 13px; line-height: 1.45;"
+                    >
+                      <span class="grow">
+                        <strong>
+                          {item.admin_note_kind === 'rejected'
+                            ? 'Tin bị từ chối: '
+                            : 'Quản trị viên yêu cầu sửa: '}
+                        </strong>
+                        {item.admin_note}
+                      </span>
+                    </div>
+                  )}
+
+                  {item.needs_confirm && item.confirm_before_label && (
+                    <div class="li ml-confirm-banner" data-confirm-banner>
+                      <span class="grow t-foot" style="font-weight:500">
+                        Còn trống không? Xác nhận trước {item.confirm_before_label} để tin không bị ẩn.
+                      </span>
+                      <button
+                        type="button"
+                        class="btn btn-sm ml-confirm-btn"
+                        data-confirm-btn
+                        data-listing-id={item.id}
+                      >
+                        Xác nhận
+                      </button>
+                    </div>
+                  )}
+
+                  <div class="li" style="min-height:56px">
+                    <div class="grow">
+                      <div class="t-callout" style="font-weight:600" data-avail-title>
+                        {isRented ? 'Đã cho thuê' : 'Còn trống'}
+                      </div>
+                      <div class="t-cap subtle" data-avail-sub>
+                        {isRented ? 'Tin đã ẩn khỏi tìm kiếm' : 'Đang nhận lịch xem'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class:list={['switch', { on: !isRented }]}
+                      role="switch"
+                      aria-checked={isRented ? 'false' : 'true'}
+                      aria-label="Còn trống"
+                      data-avail-switch
+                      data-listing-id={item.id}
+                      data-can-toggle={item.can_toggle_availability ? '1' : '0'}
+                    />
+                  </div>
+
+                  <div class="li t-cap muted num" style="min-height:44px;gap:16px">
+                    <span class="row" style="gap:4px" data-stat-views>
+                      <svg
+                        class="ic ic-sm"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <g
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                        >
+                          <path d="M2.062 12.348a1 1 0 0 1 0-.696a10.75 10.75 0 0 1 19.876 0a1 1 0 0 1 0 .696a10.75 10.75 0 0 1-19.876 0" />
+                          <circle cx="12" cy="12" r="3" />
+                        </g>
+                      </svg>
+                      {formatStatCount(item.stats_30d.views)}
+                      {idx === 0 ? ' lượt xem' : ''}
+                    </span>
+                    <span class="row" style="gap:4px" data-stat-inquiries>
+                      <Icon name="message-circle" size="sm" />
+                      {formatStatCount(item.stats_30d.inquiries)}
+                      {idx === 0 ? ' hỏi' : ''}
+                    </span>
+                    <span class="row" style="gap:4px" data-stat-bookings>
+                      <Icon name="calendar" size="sm" />
+                      {formatStatCount(item.stats_30d.bookings)}
+                      {idx === 0 ? ' lịch' : ''}
+                    </span>
+                    <a href={`/chu-nha/dang-tin/${item.id}/1`} class="ml-edit-link">
+                      Sửa tin
+                    </a>
+                  </div>
+                </article>
+              );
+            })
+          )
+        }
+      </div>
+
+      {
+        leads.length > 0 && (
+          <section class="ml-leads" aria-labelledby="ml-leads-heading">
+            <div class="sec-h" style="padding:8px 16px 10px">
+              <h2 id="ml-leads-heading">Khách quan tâm ({leads.length})</h2>
+            </div>
+            <div style="padding:0 16px 16px">
+              <div class="group">
+                {leads.map((lead) => (
+                  <div class="li" style="align-items:flex-start;padding:12px 16px" data-lead-row>
+                    <div class="grow">
+                      <div class="row between" style="gap:8px">
+                        <span class="t-foot" style="font-weight:600">
+                          {lead.tenant_name}
+                        </span>
+                        <span class="badge badge-neutral">{getViewingBadge(lead.viewing_status)}</span>
+                      </div>
+                      <div class="t-cap subtle" style="margin-top:3px">
+                        {lead.listing_title}
+                      </div>
+                      <div class="t-cap num" style="margin-top:4px;font-weight:600" data-lead-phone>
+                        {lead.tenant_phone_display}
+                        {lead.phone_masked && (
+                          <span class="subtle" style="font-weight:400">
+                            {' '}
+                            · Hiện đủ số khi xác nhận lịch xem
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )
+      }
+    </main>
+
+    <Footer />
+
+    <div id="ml-options-backdrop" class="sheet-backdrop" hidden>
+      <div
+        id="ml-options-sheet"
+        class="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ml-options-title"
+        tabindex="-1"
+      >
+        <div class="sheet-grab" aria-hidden="true" />
+        <div class="sheet-head">
+          <h2 id="ml-options-title">Tùy chọn tin đăng</h2>
+          <button type="button" class="iconbtn" aria-label="Đóng" data-options-close>
+            <Icon name="x" />
+          </button>
+        </div>
+        <div class="sheet-body">
+          <div class="group">
+            <a class="li" href="#" data-opt-edit>
+              <span class="grow">Sửa tin đăng</span>
+              <Icon name="chevron-right" size="sm" class="subtle" />
+            </a>
+            <a class="li" href="#" data-opt-view>
+              <span class="grow">Xem trang công khai</span>
+              <Icon name="chevron-right" size="sm" class="subtle" />
+            </a>
+            <button type="button" class="li" style="width:100%;text-align:left" data-opt-confirm>
+              <span class="grow">Xác nhận vẫn còn trống</span>
+              <Icon name="check" size="sm" class="subtle" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="ml-toast" class="ml-toast" role="status" aria-live="polite" hidden />
+  </div>
+
+  <TabBar active="post" />
+</BaseLayout>
+
+<script>
+  const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-filter]'));
+  const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-listing-card]'));
+  const toastEl = document.getElementById('ml-toast');
+  const backdrop = document.getElementById('ml-options-backdrop');
+  const optEdit = document.querySelector<HTMLAnchorElement>('[data-opt-edit]');
+  const optView = document.querySelector<HTMLAnchorElement>('[data-opt-view]');
+  const optConfirm = document.querySelector<HTMLButtonElement>('[data-opt-confirm]');
+  const optClose = document.querySelector<HTMLButtonElement>('[data-options-close]');
+
+  let activeFilter = 'all';
+  let activeOptionId: string | null = null;
+  let lastTriggerBtn: HTMLButtonElement | null = null;
+  let toastTimer: number | null = null;
+
+  function showToast(msg: string) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    if (toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastEl.hidden = true;
+    }, 3000);
+  }
+
+  function applyFilter(filter: string) {
+    activeFilter = filter;
+    for (const chip of chips) {
+      const on = chip.dataset.filter === filter;
+      chip.classList.toggle('on', on);
+      chip.setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+    for (const card of cards) {
+      const status = card.dataset.status ?? '';
+      const visible = filter === 'all' || status === filter;
+      card.hidden = !visible;
+    }
+  }
+
+  function recomputeCounts() {
+    const counts = { all: 0, active: 0, pending: 0, rented: 0, draft: 0 };
+    for (const card of cards) {
+      counts.all += 1;
+      const st = card.dataset.status ?? '';
+      if (st === 'active') counts.active += 1;
+      else if (st === 'pending') counts.pending += 1;
+      else if (st === 'rented') counts.rented += 1;
+      else if (st === 'draft') counts.draft += 1;
+    }
+    for (const [key, val] of Object.entries(counts)) {
+      const el = document.querySelector<HTMLElement>(`[data-count="${key}"]`);
+      if (el) el.textContent = String(val);
+    }
+  }
+
+  for (const chip of chips) {
+    chip.addEventListener('click', () => {
+      applyFilter(chip.dataset.filter ?? 'all');
+    });
+  }
+
+  async function handleConfirm(listingId: string, card: HTMLElement | null) {
+    try {
+      const res = await fetch(`/api/v1/landlord/listings/${encodeURIComponent(listingId)}/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: { message_vi?: string };
+      };
+      if (!res.ok || !data.ok) {
+        showToast(data.error?.message_vi ?? 'Không thể xác nhận lúc này.');
+        return;
+      }
+      const banner = card?.querySelector<HTMLElement>('[data-confirm-banner]');
+      if (banner) banner.remove();
+      showToast('Đã xác nhận phòng vẫn còn trống.');
+    } catch {
+      showToast('Lỗi kết nối, vui lòng thử lại.');
+    }
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-confirm-btn]')) {
+    btn.addEventListener('click', async () => {
+      const listingId = btn.dataset.listingId;
+      if (!listingId) return;
+      const card = btn.closest<HTMLElement>('[data-listing-card]');
+      btn.disabled = true;
+      await handleConfirm(listingId, card);
+      btn.disabled = false;
+    });
+  }
+
+  for (const sw of document.querySelectorAll<HTMLButtonElement>('[data-avail-switch]')) {
+    sw.addEventListener('click', async () => {
+      const listingId = sw.dataset.listingId;
+      if (!listingId) return;
+      const card = sw.closest<HTMLElement>('[data-listing-card]');
+      if (!card) return;
+
+      if (sw.dataset.canToggle !== '1') {
+        showToast('Tin đang chờ duyệt hoặc ở bản nháp, chưa thể đổi trạng thái.');
+        return;
+      }
+
+      const wasOn = sw.classList.contains('on');
+      const nextAvailable = !wasOn;
+      sw.disabled = true;
+
+      try {
+        const res = await fetch(
+          `/api/v1/landlord/listings/${encodeURIComponent(listingId)}/availability`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ available: nextAvailable }),
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          listing?: { status: 'active' | 'rented' };
+          error?: { message_vi?: string };
+        };
+
+        if (!res.ok || !data.ok || !data.listing) {
+          showToast(data.error?.message_vi ?? 'Không thể cập nhật trạng thái.');
+          return;
+        }
+
+        const isActive = data.listing.status === 'active';
+        card.dataset.status = data.listing.status;
+        sw.classList.toggle('on', isActive);
+        sw.setAttribute('aria-checked', isActive ? 'true' : 'false');
+
+        const titleEl = card.querySelector<HTMLElement>('[data-avail-title]');
+        const subEl = card.querySelector<HTMLElement>('[data-avail-sub]');
+        const badgeEl = card.querySelector<HTMLElement>('[data-status-badge]');
+
+        if (titleEl) titleEl.textContent = isActive ? 'Còn trống' : 'Đã cho thuê';
+        if (subEl) {
+          subEl.textContent = isActive ? 'Đang nhận lịch xem' : 'Tin đã ẩn khỏi tìm kiếm';
+        }
+        if (badgeEl) {
+          badgeEl.className = isActive ? 'badge badge-ok' : 'badge badge-neutral';
+          badgeEl.textContent = isActive ? 'Đang hiển thị' : 'Đã cho thuê';
+        }
+        if (isActive) {
+          const banner = card.querySelector<HTMLElement>('[data-confirm-banner]');
+          if (banner) banner.remove();
+        }
+
+        recomputeCounts();
+        applyFilter(activeFilter);
+        showToast(isActive ? 'Đã bật trạng thái còn trống.' : 'Đã đánh dấu phòng đã cho thuê.');
+      } catch {
+        showToast('Lỗi kết nối, vui lòng thử lại.');
+      } finally {
+        sw.disabled = false;
+      }
+    });
+  }
+
+  const optionsSheet = document.getElementById('ml-options-sheet');
+
+  function closeOptions() {
+    if (backdrop) {
+      backdrop.classList.remove('open');
+      backdrop.hidden = true;
+    }
+    activeOptionId = null;
+    lastTriggerBtn?.focus();
+    lastTriggerBtn = null;
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-options-btn]')) {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.listingId;
+      const card = btn.closest<HTMLElement>('[data-listing-card]');
+      if (!id || !card || !backdrop) return;
+      const status = card.dataset.status ?? '';
+      activeOptionId = id;
+      lastTriggerBtn = btn;
+      if (optEdit) optEdit.href = `/chu-nha/dang-tin/${id}/1`;
+      if (optView) {
+        optView.href = card.dataset.publicHref ?? '/';
+        optView.hidden = status !== 'active';
+      }
+      if (optConfirm) {
+        optConfirm.hidden = status !== 'active' && status !== 'stale';
+      }
+      backdrop.hidden = false;
+      backdrop.classList.add('open');
+      optionsSheet?.focus();
+    });
+  }
+
+  optClose?.addEventListener('click', closeOptions);
+  backdrop?.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeOptions();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && backdrop?.classList.contains('open')) {
+      closeOptions();
+    }
+  });
+  optConfirm?.addEventListener('click', async () => {
+    if (!activeOptionId) return;
+    const card = document.querySelector<HTMLElement>(
+      `[data-listing-card][data-id="${CSS.escape(activeOptionId)}"]`
+    );
+    const id = activeOptionId;
+    closeOptions();
+    await handleConfirm(id, card);
+  });
+</script>

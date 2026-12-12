@@ -1,0 +1,221 @@
+---
+import { isNull } from 'drizzle-orm';
+import AdminShell from '@/components/AdminShell.astro';
+import { createDb } from '@/db';
+import { partners } from '@/db/schema';
+import { getPartnerPublicName } from '@/lib/partners';
+import { getAdminOpsSidebarCounts, getAdminReports } from '@/server/admin-ops';
+import { getSessionUser } from '@/server/auth';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const statusParam = Astro.url.searchParams.get('status') || 'open';
+const partnerIdParam = Astro.url.searchParams.get('partner_id')?.trim() || '';
+
+const [sidebar, partnerOptions, reportItems] = await Promise.all([
+  getAdminOpsSidebarCounts(db),
+  db
+    .select({ id: partners.id, name: partners.name, display_name: partners.display_name })
+    .from(partners)
+    .where(isNull(partners.deleted_at)),
+  getAdminReports(db, {
+    status: statusParam === 'all' ? undefined : statusParam,
+    partnerId: partnerIdParam || undefined,
+  }),
+]);
+---
+
+<AdminShell
+  title="Báo cáo vi phạm — Quản trị phongtrohcm.com"
+  pageHeading="Báo cáo vi phạm"
+  activeNav="bao-cao"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={sidebar}
+>
+  <div slot="topbar-right" class="ops-topbar-controls">
+    <form method="get" action="/admin/bao-cao" class="ops-topbar-controls">
+      <select
+        name="partner_id"
+        class="adm-queue-partner-select"
+        aria-label="Lọc theo đối tác"
+        onchange="this.form.submit()"
+      >
+        <option value="" selected={!partnerIdParam}>Tất cả đối tác</option>
+        <option value="self" selected={partnerIdParam === 'self'}>Chủ nhà tự đăng</option>
+        {
+          partnerOptions.map((p) => (
+            <option value={p.id} selected={partnerIdParam === p.id}>
+              {getPartnerPublicName(p)}
+            </option>
+          ))
+        }
+      </select>
+      <select
+        name="status"
+        class="adm-queue-partner-select"
+        aria-label="Lọc trạng thái báo cáo"
+        onchange="this.form.submit()"
+      >
+        <option value="open" selected={statusParam === 'open'}>Chờ xử lý</option>
+        <option value="resolved" selected={statusParam === 'resolved'}>Đã giải quyết</option>
+        <option value="dismissed" selected={statusParam === 'dismissed'}>Đã bỏ qua</option>
+        <option value="all" selected={statusParam === 'all'}>Tất cả</option>
+      </select>
+    </form>
+  </div>
+
+  <div class="ops-grid">
+    <p class="ops-hint" id="rep-status-msg" role="status" aria-live="polite" style="margin:0;"></p>
+    <section class="ops-card ops-card-table">
+      <div class="ops-table-wrap">
+        <table class="ops-table">
+          <thead>
+            <tr>
+              <th>Tin đăng</th>
+              <th>Lý do</th>
+              <th>Chi tiết</th>
+              <th>Trạng thái</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            {
+              reportItems.length === 0 ? (
+                <tr>
+                  <td colspan="5" class="ops-empty-cell">Không có báo cáo nào phù hợp bộ lọc.</td>
+                </tr>
+              ) : (
+                reportItems.map((rep) => (
+                  <tr data-report-row={rep.id}>
+                    <td>
+                      <a href={`/phong/${rep.listingSlug}`} target="_blank" rel="noopener noreferrer">
+                        {rep.listingTitle}
+                      </a>
+                      {rep.partnerName && <div class="ops-sub">{rep.partnerName}</div>}
+                    </td>
+                    <td>{rep.reasonLabel}</td>
+                    <td>{rep.detail || '—'}</td>
+                    <td data-report-status={rep.id}>{rep.statusLabel}</td>
+                    <td>
+                      {rep.status === 'open' ? (
+                        <div class="ops-row-actions">
+                          <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            data-report-action="resolve"
+                            data-report-id={rep.id}
+                          >
+                            Giải quyết
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-primary btn-sm"
+                            data-report-action="resolve_hide"
+                            data-report-id={rep.id}
+                          >
+                            Giải quyết &amp; Ẩn tin
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-ghost btn-sm"
+                            data-report-action="dismiss"
+                            data-report-id={rep.id}
+                          >
+                            Bỏ qua
+                          </button>
+                        </div>
+                      ) : rep.listingStatus === 'admin_hidden' ? (
+                        <div class="ops-row-actions">
+                          <span class="ops-sub">Đã ẩn tin</span>
+                          <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            data-restore-listing={rep.listingId}
+                          >
+                            Khôi phục
+                          </button>
+                        </div>
+                      ) : (
+                        <span class="ops-sub">Đã xử lý</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</AdminShell>
+
+<script>
+  const statusEl = document.getElementById('rep-status-msg');
+
+  document.querySelectorAll<HTMLButtonElement>('[data-report-action]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const reportId = btn.dataset.reportId;
+      const rawAction = btn.dataset.reportAction;
+      if (!reportId || !rawAction) return;
+
+      const action = rawAction === 'dismiss' ? 'dismiss' : 'resolve';
+      const hideListing = rawAction === 'resolve_hide';
+
+      btn.disabled = true;
+      const res = await fetch('/api/v1/admin/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reportId, action, hideListing }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: { message_vi?: string } };
+      if (!res.ok || !json.ok) {
+        if (statusEl) statusEl.textContent = json.error?.message_vi || 'Lỗi xử lý báo cáo.';
+        btn.disabled = false;
+        return;
+      }
+
+      const stCell = document.querySelector(`[data-report-status="${reportId}"]`);
+      if (stCell) stCell.textContent = action === 'dismiss' ? 'Đã bỏ qua' : 'Đã giải quyết';
+      const row = document.querySelector(`[data-report-row="${reportId}"]`);
+      const actionsCell = row?.querySelector('.ops-row-actions');
+      if (actionsCell) actionsCell.innerHTML = '<span class="ops-sub">Đã xử lý</span>';
+      if (statusEl) {
+        statusEl.textContent = hideListing
+          ? 'Đã giải quyết báo cáo và ẩn tin đăng.'
+          : action === 'dismiss'
+            ? 'Đã bỏ qua báo cáo.'
+            : 'Đã đánh dấu giải quyết báo cáo.';
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-restore-listing]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const listingId = btn.dataset.restoreListing;
+      if (!listingId) return;
+      btn.disabled = true;
+      const res = await fetch(`/api/v1/admin/listings/${encodeURIComponent(listingId)}/restore`, {
+        method: 'POST',
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: { message_vi?: string } };
+      if (!res.ok || !json.ok) {
+        if (statusEl) statusEl.textContent = json.error?.message_vi || 'Lỗi khôi phục tin đăng.';
+        btn.disabled = false;
+        return;
+      }
+      const wrap = btn.closest('.ops-row-actions');
+      if (wrap) wrap.innerHTML = '<span class="ops-sub">Đã khôi phục</span>';
+      if (statusEl) statusEl.textContent = 'Đã khôi phục tin đăng về trạng thái hiển thị.';
+    });
+  });
+</script>

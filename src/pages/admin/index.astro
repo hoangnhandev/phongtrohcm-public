@@ -1,0 +1,17 @@
+---
+import { createDb } from '@/db';
+import { getSessionUser } from '@/server/auth';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+return Astro.redirect('/admin/duyet', 302);
+---

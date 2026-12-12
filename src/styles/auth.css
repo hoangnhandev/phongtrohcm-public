@@ -1,0 +1,78 @@
+.auth-shell {
+  min-height: 100vh;
+  background: #fff;
+}
+
+.auth-card {
+  background: #fff;
+  min-height: 100vh;
+}
+
+.auth-navbar {
+  background: #fff;
+  border: 0;
+}
+
+.auth-body {
+  padding: 8px 20px 32px;
+}
+
+.auth-logo {
+  width: 56px;
+  height: 56px;
+}
+
+.auth-title {
+  margin-top: 16px;
+}
+
+.auth-sub {
+  margin-top: 6px;
+}
+
+.auth-zalo-primary {
+  margin-top: 20px;
+  height: 52px;
+  background: var(--zalo);
+  color: #fff;
+  font-weight: 600;
+}
+
+.auth-zalo-primary:hover {
+  filter: brightness(0.94);
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+  margin-bottom: -8px;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+@media (min-width: 768px) {
+  .auth-shell {
+    background: var(--canvas);
+    display: grid;
+    place-items: center;
+    padding: 32px 16px;
+  }
+
+  .auth-card {
+    width: 100%;
+    max-width: 440px;
+    min-height: auto;
+    border-radius: 20px;
+    border: 1px solid var(--line);
+    box-shadow: var(--sh-1);
+    overflow: hidden;
+  }
+}

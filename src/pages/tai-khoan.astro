@@ -1,0 +1,665 @@
+---
+import Icon from '@/components/Icon.astro';
+import PhoneVerifySheet from '@/components/PhoneVerifySheet.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import TopBar from '@/components/ui/TopBar.astro';
+import { createDb } from '@/db';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { getInitials } from '@/lib/account';
+import { formatVnE164Display, isZaloLoginEnabled } from '@/lib/auth';
+import { formatHotlineDisplay } from '@/lib/booking';
+import { resolveAppEnv } from '@/lib/robots';
+import { getAccountSummary, type AccountSummary } from '@/server/account';
+import { getSessionUser, isZaloRelayAvailable, parseCookieValue } from '@/server/auth';
+import { SESSION_COOKIE_NAME } from '@/lib/auth';
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const appEnv = resolveAppEnv(runtimeEnv?.APP_ENV, process.env.APP_ENV);
+const zaloEnabled =
+  isZaloLoginEnabled(runtimeEnv?.FEATURE_ZALO_LOGIN) &&
+  (await isZaloRelayAvailable({
+    relayUrl: runtimeEnv?.ZALO_RELAY_URL,
+    relaySecret: runtimeEnv?.ZALO_RELAY_SECRET,
+    appEnv,
+  }));
+const isMockZaloAvailable = appEnv !== 'production' && !runtimeEnv?.ZALO_APP_SECRET;
+const zaloLinkHref = isMockZaloAvailable
+  ? '/api/v1/auth/zalo/start?intent=link&mock=admin1'
+  : '/api/v1/auth/zalo/start?intent=link';
+
+const hotlineRaw = (runtimeEnv?.HOTLINE ?? '0976701703').replace(/\D/g, '');
+const hotlineDisplay = formatHotlineDisplay(hotlineRaw);
+
+const d1 = runtimeEnv?.DB;
+const db = d1 ? createDb(d1) : null;
+const cookieHeader = Astro.request.headers.get('cookie') ?? undefined;
+const user = db ? await getSessionUser(db, cookieHeader) : null;
+if (!user && parseCookieValue(cookieHeader, SESSION_COOKIE_NAME)) {
+  const secureAttr = Astro.url.protocol === 'https:' ? '; Secure' : '';
+  Astro.response.headers.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`
+  );
+}
+const summary: AccountSummary | null =
+  db && user ? await getAccountSummary(db, user) : null;
+
+const zaloLinkedBanner = Astro.url.searchParams.get('zalo') === 'linked';
+const displayName = summary?.profile.display_name ?? user?.display_name ?? 'Chủ nhà';
+const initials = getInitials(displayName);
+const phoneDisplay = user?.phone_e164
+  ? formatVnE164Display(user.phone_e164)
+  : 'Chưa xác minh số điện thoại';
+
+const badgeLabel =
+  user?.role === 'admin'
+    ? 'Quản trị viên'
+    : user?.phone_verified_at
+      ? 'Đã xác minh SĐT'
+      : 'Chưa xác minh SĐT';
+---
+
+<BaseLayout
+  title="Tài khoản · phongtrohcm.com"
+  description="Quản lý tài khoản, phòng đã lưu và tin đăng trên phongtrohcm.com."
+  robots="noindex, nofollow"
+  hasTabBar={true}
+>
+  <div class="mobile-only">
+    <TopBar />
+  </div>
+
+  <DesktopHeader />
+
+  <main class="acct-main">
+    <div class="largetitle">
+      <h1>Tài khoản</h1>
+    </div>
+
+    <div class="acct-content">
+      {
+        zaloLinkedBanner && (
+          <div class="notice acct-ok" role="status">
+            Đã liên kết tài khoản Zalo thành công.
+          </div>
+        )
+      }
+
+      {
+        !user ? (
+          <div class="group">
+            <a class="li acct-profile-row" href="/chu-nha">
+              <span class="acct-avatar acct-avatar-guest" aria-hidden="true">
+                <Icon name="user" />
+              </span>
+              <div class="grow">
+                <div class="t-headline">Đăng nhập / Đăng ký</div>
+                <div class="t-foot muted">Đăng phòng miễn phí và quản lý tin đăng</div>
+              </div>
+              <Icon name="chevron-right" size="sm" />
+            </a>
+          </div>
+        ) : (
+          <div class="group">
+            <button
+              type="button"
+              id="acct-edit-profile-btn"
+              class="li acct-profile-row acct-profile-btn"
+              data-user-role={user.role}
+              aria-haspopup="dialog"
+              aria-controls="acct-profile-sheet"
+            >
+              <span class="acct-avatar" id="acct-avatar-initials" aria-hidden="true">
+                {initials}
+              </span>
+              <div class="grow">
+                <div class="t-headline" id="acct-display-name">
+                  {displayName}
+                </div>
+                <div class="t-foot muted num">{phoneDisplay}</div>
+                <span class="badge badge-owner acct-badge">
+                  <Icon name="shield-check" />
+                  {badgeLabel}
+                </span>
+              </div>
+              <Icon name="chevron-right" size="sm" />
+            </button>
+          </div>
+        )
+      }
+
+      {
+        user && !user.phone_verified_at && (
+          <div class="notice notice-warn acct-verify-box">
+            <div>
+              Tài khoản Zalo cần xác minh số điện thoại 1 lần trước khi gửi duyệt tin đầu tiên.
+            </div>
+            <button
+              type="button"
+              id="acct-verify-phone-btn"
+              class="btn btn-primary btn-sm acct-verify-btn"
+            >
+              Xác minh số điện thoại ngay
+            </button>
+          </div>
+        )
+      }
+
+      {
+        user && zaloEnabled && !user.zalo_id && (
+          <a href={zaloLinkHref} id="acct-link-zalo-btn" class="btn btn-outline btn-block">
+            Liên kết tài khoản Zalo
+          </a>
+        )
+      }
+
+      {
+        user?.zalo_id && (
+          <p class="t-foot muted acct-zalo-status" data-zalo-linked="true" hidden>
+            Đã liên kết Zalo ({user.zalo_id})
+          </p>
+        )
+      }
+
+      <section aria-labelledby="acct-sec-tenant">
+        <div id="acct-sec-tenant" class="t-cap subtle acct-sec-head">Người thuê</div>
+        <div class="group">
+          <a class="li acct-row" href="/phong-tro">
+            <span class="icotile acct-ico">
+              <Icon name="calendar" size="sm" />
+            </span>
+            <span class="grow t-callout">Lịch xem của tôi</span>
+            <span class="t-foot subtle num" id="acct-bookings-meta">0 sắp tới</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+          <a class="li acct-row" href="/yeu-thich">
+            <span class="icotile acct-ico">
+              <Icon name="heart" size="sm" />
+            </span>
+            <span class="grow t-callout">Phòng đã lưu</span>
+            <span class="t-foot subtle num" id="acct-fav-count">0</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+          <a class="li acct-row" href="/phong-tro/quan-binh-thanh">
+            <span class="icotile acct-ico">
+              <Icon name="bell" size="sm" />
+            </span>
+            <span class="grow t-callout">Thông báo phòng mới</span>
+            <span class="t-foot subtle num">Bình Thạnh</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+        </div>
+      </section>
+
+      <section aria-labelledby="acct-sec-landlord">
+        <div id="acct-sec-landlord" class="t-cap subtle acct-sec-head">Chủ nhà</div>
+        <div class="group">
+          <a class="li acct-row" href="/chu-nha/phong">
+            <span class="icotile acct-ico">
+              <Icon name="home" size="sm" />
+            </span>
+            <span class="grow t-callout">Phòng của tôi</span>
+            <span class="t-foot subtle num">{summary?.listing_count ?? 0} phòng</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+          <a class="li acct-row" href="/chu-nha/phong#leads">
+            <span class="icotile acct-ico">
+              <Icon name="users" size="sm" />
+            </span>
+            <span class="grow t-callout">Khách hỏi và lịch xem</span>
+            <span class="t-foot subtle num">{summary?.new_leads_count ?? 0} mới</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+          <a class="li acct-row" href="/ky-gui">
+            <span class="icotile acct-ico">
+              <Icon name="camera" size="sm" />
+            </span>
+            <span class="grow t-callout">Ký gửi phòng cho phongtrohcm.com quản lý</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+        </div>
+      </section>
+
+      <section aria-labelledby="acct-sec-support">
+        <div id="acct-sec-support" class="t-cap subtle acct-sec-head">Hỗ trợ</div>
+        <div class="group">
+          <a class="li acct-row-tall" href={`tel:${hotlineRaw}`}>
+            <span class="icotile acct-ico acct-ico-brand">
+              <Icon name="phone" size="sm" />
+            </span>
+            <div class="grow">
+              <div class="t-callout acct-hotline-title">
+                Hotline <span class="num">{hotlineDisplay}</span>
+              </div>
+              <div class="t-foot subtle">8:00–21:00 mỗi ngày, gọi hoặc nhắn Zalo</div>
+            </div>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+          <a class="li acct-row" href="/huong-dan/tranh-lua-coc">
+            <span class="icotile acct-ico acct-ico-danger">
+              <Icon name="flag" size="sm" />
+            </span>
+            <span class="grow t-callout">Báo tin lừa đảo</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+          <a class="li acct-row" href="/cach-xac-minh">
+            <span class="icotile acct-ico">
+              <Icon name="book-open" size="sm" />
+            </span>
+            <span class="grow t-callout">Cách chúng tôi xác minh</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+          <a class="li acct-row" href="/chinh-sach-bao-mat">
+            <span class="icotile acct-ico">
+              <Icon name="file-text" size="sm" />
+            </span>
+            <span class="grow t-callout">Quy định và bảo mật</span>
+            <Icon name="chevron-right" size="sm" />
+          </a>
+        </div>
+      </section>
+
+      {
+        user?.role === 'admin' && (
+          <section aria-labelledby="acct-sec-admin">
+            <div id="acct-sec-admin" class="t-cap subtle acct-sec-head">Quản trị</div>
+            <div class="group">
+              <a class="li acct-row" href="/admin/duyet">
+                <span class="icotile acct-ico">
+                  <Icon name="check-circle" size="sm" />
+                </span>
+                <span class="grow t-callout">Duyệt tin đăng</span>
+                <Icon name="chevron-right" size="sm" />
+              </a>
+              <a class="li acct-row" href="/admin/crm">
+                <span class="icotile acct-ico">
+                  <Icon name="calendar" size="sm" />
+                </span>
+                <span class="grow t-callout">Lead và CRM lịch xem</span>
+                <Icon name="chevron-right" size="sm" />
+              </a>
+              <a class="li acct-row" href="/admin/doi-tac">
+                <span class="icotile acct-ico">
+                  <Icon name="users" size="sm" />
+                </span>
+                <span class="grow t-callout">Đối tác chủ nhà</span>
+                <Icon name="chevron-right" size="sm" />
+              </a>
+              <a class="li acct-row" href="/admin/chu-nha">
+                <span class="icotile acct-ico">
+                  <Icon name="shield-check" size="sm" />
+                </span>
+                <span class="grow t-callout">Chủ nhà tự đăng</span>
+                <Icon name="chevron-right" size="sm" />
+              </a>
+              <a class="li acct-row" href="/admin/dang-cheo">
+                <span class="icotile acct-ico">
+                  <Icon name="file-text" size="sm" />
+                </span>
+                <span class="grow t-callout">Đăng chéo Facebook / Zalo</span>
+                <Icon name="chevron-right" size="sm" />
+              </a>
+            </div>
+          </section>
+        )
+      }
+
+      {
+        user && (
+          <button
+            type="button"
+            id="acct-logout-btn"
+            class="btn btn-outline btn-block acct-logout"
+          >
+            <Icon name="log-out" size="sm" />
+            Đăng xuất
+          </button>
+        )
+      }
+    </div>
+  </main>
+
+  <Footer />
+
+  <TabBar active="account" />
+
+  {
+    user && (
+      <div id="acct-profile-backdrop" class="sheet-backdrop" hidden>
+        <div
+          id="acct-profile-sheet"
+          class="sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="acct-profile-sheet-title"
+          tabindex="-1"
+        >
+          <div class="sheet-grab" aria-hidden="true" />
+          <div class="sheet-head">
+            <h2 id="acct-profile-sheet-title">Chỉnh sửa hồ sơ</h2>
+            <button
+              type="button"
+              id="acct-profile-close"
+              class="iconbtn"
+              aria-label="Đóng"
+            >
+              <Icon name="x" />
+            </button>
+          </div>
+          <form id="acct-profile-form" class="sheet-body acct-profile-form" novalidate>
+            <div class="field">
+              <label for="acct-input-name">Tên hiển thị</label>
+              <input
+                id="acct-input-name"
+                name="display_name"
+                type="text"
+                class="input"
+                maxlength="80"
+                required
+                value={displayName}
+                placeholder="VD: Minh Trung Royalhomesg"
+               spellcheck="false"/>
+            </div>
+
+            <div class="field">
+              <label for="acct-input-zalo">Số Zalo liên hệ (tuỳ chọn)</label>
+              <input
+                id="acct-input-zalo"
+                name="zalo_phone"
+                type="tel"
+                inputmode="tel"
+                class="input"
+                value={summary?.profile.zalo_phone ?? ''}
+                placeholder="VD: 0976 701 703"
+               spellcheck="false"/>
+            </div>
+
+            <div class="field">
+              <label for="acct-input-bio">Giới thiệu ngắn (tuỳ chọn)</label>
+              <textarea
+                id="acct-input-bio"
+                name="bio"
+                class="input acct-bio-input"
+                rows="3"
+                maxlength="300"
+                placeholder="VD: Quản lý phòng trọ khu vực Bình Thạnh, giờ giấc tự do."
+               spellcheck="false">{summary?.profile.bio ?? ''}</textarea>
+            </div>
+
+            <p id="acct-profile-status" class="t-foot acct-profile-status" role="status" hidden />
+
+            <button type="submit" id="acct-profile-save" class="btn btn-primary btn-block">
+              Lưu thay đổi
+            </button>
+          </form>
+        </div>
+      </div>
+    )
+  }
+
+  <PhoneVerifySheet />
+
+  <script>
+    const favCountEl = document.getElementById('acct-fav-count');
+    if (favCountEl) {
+      try {
+        const raw = localStorage.getItem('ptc_fav');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            favCountEl.textContent = String(parsed.length);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const verifyBtn = document.getElementById('acct-verify-phone-btn');
+    verifyBtn?.addEventListener('click', () => {
+      window.dispatchEvent(new CustomEvent('ptc:open-phone-verify'));
+    });
+
+    const logoutBtn = document.getElementById('acct-logout-btn') as HTMLButtonElement | null;
+    logoutBtn?.addEventListener('click', async () => {
+      logoutBtn.disabled = true;
+      await fetch('/api/v1/auth/logout', { method: 'POST' });
+      window.location.href = '/chu-nha';
+    });
+
+    const editBtn = document.getElementById('acct-edit-profile-btn');
+    const backdrop = document.getElementById('acct-profile-backdrop');
+    const sheet = document.getElementById('acct-profile-sheet');
+    const closeBtn = document.getElementById('acct-profile-close');
+    const form = document.getElementById('acct-profile-form') as HTMLFormElement | null;
+    const statusEl = document.getElementById('acct-profile-status');
+    const saveBtn = document.getElementById('acct-profile-save') as HTMLButtonElement | null;
+    const nameInput = document.getElementById('acct-input-name') as HTMLInputElement | null;
+    const zaloInput = document.getElementById('acct-input-zalo') as HTMLInputElement | null;
+    const bioInput = document.getElementById('acct-input-bio') as HTMLTextAreaElement | null;
+    const displayNameEl = document.getElementById('acct-display-name');
+    const initialsEl = document.getElementById('acct-avatar-initials');
+
+    function computeInitials(name: string): string {
+      const cleaned = name.trim().replace(/\s+/g, ' ');
+      if (!cleaned) return 'CN';
+      const parts = cleaned.split(' ').filter(Boolean);
+      if (parts.length >= 2) {
+        return `${parts[0]![0] ?? ''}${parts[1]![0] ?? ''}`.toUpperCase();
+      }
+      return cleaned.slice(0, 2).toUpperCase();
+    }
+
+    function openProfileSheet() {
+      if (!backdrop || !sheet) return;
+      if (statusEl) {
+        statusEl.hidden = true;
+        statusEl.textContent = '';
+      }
+      backdrop.hidden = false;
+      backdrop.classList.add('open');
+      nameInput?.focus();
+    }
+
+    function closeProfileSheet() {
+      if (!backdrop) return;
+      backdrop.classList.remove('open');
+      backdrop.hidden = true;
+      editBtn?.focus();
+    }
+
+    editBtn?.addEventListener('click', openProfileSheet);
+    closeBtn?.addEventListener('click', closeProfileSheet);
+    backdrop?.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeProfileSheet();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && backdrop && !backdrop.hidden) {
+        e.preventDefault();
+        closeProfileSheet();
+      }
+    });
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!saveBtn || !statusEl || !nameInput) return;
+
+      saveBtn.disabled = true;
+      statusEl.hidden = true;
+      statusEl.className = 't-foot acct-profile-status';
+
+      try {
+        const res = await fetch('/api/v1/account/profile', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            display_name: nameInput.value,
+            zalo_phone: zaloInput?.value ?? '',
+            bio: bioInput?.value ?? '',
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          profile?: { display_name: string };
+          error?: { message_vi?: string };
+        };
+
+        if (!res.ok || !data.ok) {
+          statusEl.textContent = data.error?.message_vi ?? 'Không thể cập nhật hồ sơ.';
+          statusEl.classList.add('acct-status-err');
+          statusEl.hidden = false;
+          return;
+        }
+
+        const updatedName = data.profile?.display_name ?? nameInput.value.trim();
+        if (displayNameEl) displayNameEl.textContent = updatedName;
+        if (initialsEl) initialsEl.textContent = computeInitials(updatedName);
+        statusEl.textContent = 'Đã lưu thay đổi.';
+        statusEl.classList.add('acct-status-ok');
+        statusEl.hidden = false;
+
+        setTimeout(() => {
+          closeProfileSheet();
+        }, 450);
+      } catch {
+        statusEl.textContent = 'Lỗi kết nối. Vui lòng thử lại.';
+        statusEl.classList.add('acct-status-err');
+        statusEl.hidden = false;
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+  </script>
+</BaseLayout>
+
+<style>
+  .acct-main {
+    width: 100%;
+    max-width: 560px;
+    margin: 0 auto;
+  }
+
+  .acct-content {
+    padding: 0 16px;
+    display: grid;
+    gap: 20px;
+  }
+
+  .acct-profile-row {
+    padding: 16px;
+  }
+
+  .acct-profile-btn {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+
+  .acct-avatar {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: var(--brand);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    font-size: 18px;
+    flex-shrink: 0;
+  }
+
+  .acct-avatar-guest {
+    background: var(--brand-50);
+    color: var(--brand);
+  }
+
+  .acct-badge {
+    margin-top: 6px;
+  }
+
+  .acct-sec-head {
+    padding: 0 4px 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .acct-row {
+    min-height: 52px;
+  }
+
+  .acct-row-tall {
+    min-height: 60px;
+  }
+
+  .acct-ico {
+    width: 32px;
+    height: 32px;
+  }
+
+  .acct-ico-brand {
+    background: var(--brand);
+    color: #fff;
+  }
+
+  .acct-ico-danger {
+    background: var(--danger-50);
+    color: var(--danger);
+  }
+
+  .acct-hotline-title {
+    font-weight: 600;
+  }
+
+  .acct-logout {
+    color: var(--danger);
+    margin-bottom: var(--s6, 24px);
+  }
+
+  .acct-credit {
+    text-align: center;
+    padding-bottom: 8px;
+  }
+
+  .acct-ok {
+    background: var(--ok-50);
+    color: var(--ok);
+  }
+
+  .acct-verify-box {
+    display: grid;
+    gap: 10px;
+  }
+
+  .acct-verify-btn {
+    justify-self: start;
+  }
+
+  .acct-profile-form {
+    display: grid;
+    gap: 14px;
+  }
+
+  .acct-bio-input {
+    height: auto;
+    padding: 10px 12px;
+    resize: vertical;
+  }
+
+  .acct-profile-status {
+    margin: 0;
+  }
+
+  .acct-status-ok {
+    color: var(--ok);
+  }
+
+  .acct-status-err {
+    color: var(--danger);
+  }
+</style>

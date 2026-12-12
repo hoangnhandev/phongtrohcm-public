@@ -1,0 +1,260 @@
+---
+import '@/styles/app.css';
+import {
+  buildAbsoluteUrl,
+  buildOrganizationJsonLd,
+  buildWebSiteJsonLd,
+  DEFAULT_OG_IMAGE_PATH,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_WIDTH,
+  serializeJsonLd,
+  THEME_COLOR,
+  type JsonLdObject,
+} from '@/lib/seo';
+
+import { resolveAppEnv } from '@/lib/robots';
+
+interface Props {
+  title: string;
+  description?: string;
+  hasTabBar?: boolean;
+  preloadImage?: string | null;
+  preloadImageSrcset?: string | null;
+  preloadImageSizes?: string | null;
+  canonicalUrl?: string;
+  robots?: string;
+  ogType?: 'website' | 'article';
+  ogImage?: string | null;
+  ogImageAlt?: string;
+  jsonLd?: JsonLdObject | JsonLdObject[];
+  includeSiteJsonLd?: boolean;
+}
+
+const {
+  title,
+  description = 'Nền tảng tìm và đăng phòng trọ đáng tin tại TP.HCM.',
+  hasTabBar = false,
+  preloadImage = null,
+  preloadImageSrcset = null,
+  preloadImageSizes = null,
+  canonicalUrl: canonicalOverride,
+  robots,
+  ogType = 'website',
+  ogImage,
+  ogImageAlt,
+  jsonLd,
+  includeSiteJsonLd = true,
+} = Astro.props;
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const appEnv = resolveAppEnv(runtimeEnv?.APP_ENV, process.env.APP_ENV);
+const ogOrigin = appEnv === 'production' ? undefined : Astro.url.origin;
+
+const canonicalUrl =
+  canonicalOverride ?? new URL(Astro.url.pathname, 'https://phongtrohcm.com').toString();
+const rawOgImage = ogImage
+  ? buildAbsoluteUrl(ogImage, ogOrigin)
+  : buildAbsoluteUrl(DEFAULT_OG_IMAGE_PATH, ogOrigin);
+const resolvedOgImage =
+  appEnv !== 'production' && rawOgImage.startsWith('https://phongtrohcm.com/')
+    ? `${Astro.url.origin}${rawOgImage.slice('https://phongtrohcm.com'.length)}`
+    : rawOgImage;
+const resolvedOgImageAlt = ogImageAlt ?? title;
+
+const jsonLdItems: JsonLdObject[] = [];
+if (includeSiteJsonLd) {
+  jsonLdItems.push(buildOrganizationJsonLd(), buildWebSiteJsonLd());
+}
+if (jsonLd) {
+  if (Array.isArray(jsonLd)) {
+    jsonLdItems.push(...jsonLd);
+  } else {
+    jsonLdItems.push(jsonLd);
+  }
+}
+---
+
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content={THEME_COLOR} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {robots && <meta name="robots" content={robots} />}
+    <link rel="canonical" href={canonicalUrl} />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:locale" content="vi_VN" />
+    <meta property="og:site_name" content="phongtrohcm.com" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={resolvedOgImage} />
+    <meta property="og:image:width" content={String(OG_IMAGE_WIDTH)} />
+    <meta property="og:image:height" content={String(OG_IMAGE_HEIGHT)} />
+    <meta property="og:image:alt" content={resolvedOgImageAlt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={resolvedOgImage} />
+    <meta name="twitter:image:alt" content={resolvedOgImageAlt} />
+    {jsonLdItems.map((item) => (
+      <script type="application/ld+json" set:html={serializeJsonLd(item)} />
+    ))}
+    {
+      preloadImage && (
+        <link
+          rel="preload"
+          as="image"
+          href={preloadImageSrcset ? undefined : preloadImage}
+          imagesrcset={preloadImageSrcset ?? undefined}
+          imagesizes={preloadImageSizes ?? undefined}
+          fetchpriority="high"
+        />
+      )
+    }
+  </head>
+  <body class:list={['page', { 'has-tabbar': hasTabBar }]}>
+    <slot />
+    <script>
+      import {
+        isFavoriteId,
+        readFavorites,
+        toggleFavoriteEntry,
+        writeFavorites,
+      } from '@/lib/favorites';
+
+      function syncFavButtons() {
+        const entries = readFavorites(window.localStorage);
+        document.querySelectorAll<HTMLElement>('[data-fav-btn]').forEach((btn) => {
+          const id = btn.dataset.listingId;
+          if (!id) return;
+          const saved = isFavoriteId(entries, id);
+          btn.classList.toggle('is-saved', saved);
+          btn.setAttribute('aria-pressed', String(saved));
+        });
+      }
+
+      syncFavButtons();
+
+      document.addEventListener('click', (e) => {
+        const target = e.target as Element | null;
+        const btn = target?.closest<HTMLElement>('[data-fav-btn]');
+        if (!btn) return;
+        const id = btn.dataset.listingId;
+        if (!id) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const priceRaw = btn.dataset.listingPrice;
+        const savedPrice = priceRaw ? Number(priceRaw) : undefined;
+        const current = readFavorites(window.localStorage);
+        const { entries } = toggleFavoriteEntry(current, id, {
+          savedPrice: Number.isFinite(savedPrice) ? savedPrice : undefined,
+        });
+        writeFavorites(window.localStorage, entries);
+        syncFavButtons();
+        window.dispatchEvent(new CustomEvent('ptc:favorites-changed', { detail: { entries } }));
+      });
+
+      window.addEventListener('storage', (e) => {
+        if (e.key === 'ptc_fav') syncFavButtons();
+      });
+
+      async function syncAuthHeaderLinks() {
+        const loginLinks = Array.from(
+          document.querySelectorAll<HTMLAnchorElement>('a[href="/tai-khoan"]')
+        ).filter((a) => a.textContent?.trim() === 'Đăng nhập');
+        const guestOnly = document.querySelectorAll<HTMLElement>('[data-guest-only]');
+        if (!loginLinks.length && !guestOnly.length) return;
+        try {
+          const res = await fetch('/api/v1/session', { credentials: 'same-origin' });
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            user?: { display_name?: string | null };
+          };
+          if (!data.authenticated && !data.user) return;
+          document.querySelectorAll<HTMLElement>('[data-guest-only]').forEach((el) => {
+            el.hidden = true;
+          });
+          const label = data.user?.display_name?.trim() || 'Tài khoản';
+          for (const link of loginLinks) {
+            if (link.closest('[data-guest-only]')) continue;
+            if (link.querySelector('svg')) {
+              const textNodes = Array.from(link.childNodes).filter(
+                (n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()
+              );
+              if (textNodes.length) {
+                textNodes[textNodes.length - 1]!.textContent = ` ${label}`;
+              }
+            } else {
+              link.textContent = label;
+            }
+          }
+        } catch {
+          // Keep default login label on network error
+        }
+      }
+
+      void syncAuthHeaderLinks();
+
+      const navProgress = document.getElementById('nav-progress');
+      const showNavProgress = () => navProgress?.classList.add('is-loading');
+      const hideNavProgress = () => navProgress?.classList.remove('is-loading');
+
+      document.addEventListener('click', (e) => {
+        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const link = (e.target as Element | null)?.closest('a[href]');
+        if (!link) return;
+        const href = link.getAttribute('href') || '';
+        if (!href || href.startsWith('#') || href.startsWith('tel:') || href.startsWith('mailto:') || link.hasAttribute('download')) return;
+        if (link.getAttribute('target') === '_blank') return;
+        try {
+          const url = new URL(href, window.location.origin);
+          if (url.origin === window.location.origin && url.href !== window.location.href) {
+            showNavProgress();
+          }
+        } catch {
+          // Ignore invalid URLs
+        }
+      });
+
+      window.addEventListener('pageshow', hideNavProgress);
+    </script>
+    <div class="nav-progress" id="nav-progress" aria-hidden="true">
+      <div class="nav-progress-bar"></div>
+    </div>
+    <script is:inline>
+      (function () {
+        try {
+          const raw = localStorage.getItem('ptc_fav');
+          const arr = raw ? JSON.parse(raw) : [];
+          if (!Array.isArray(arr) || !arr.length) return;
+          const set = {};
+          for (let i = 0; i < arr.length; i++) {
+            const item = arr[i];
+            const id = typeof item === 'string' ? item : item && item.id;
+            if (id) set[id] = true;
+          }
+          const btns = document.querySelectorAll('[data-fav-btn]');
+          for (let j = 0; j < btns.length; j++) {
+            const b = btns[j];
+            const lid = b.getAttribute('data-fav-btn');
+            if (lid && set[lid]) {
+              b.classList.add('is-saved');
+              b.setAttribute('aria-pressed', 'true');
+            }
+          }
+        } catch {
+          // ignore localStorage errors
+        }
+      })();
+    </script>
+  </body>
+</html>

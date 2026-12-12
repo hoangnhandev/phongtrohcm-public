@@ -1,0 +1,912 @@
+---
+import AdminShell from '@/components/AdminShell.astro';
+import Icon from '@/components/Icon.astro';
+import { createDb } from '@/db';
+import { CRM_STAGE_LABELS_VI, CRM_VIEWING_STATUS_LABELS_VI } from '@/lib/crm';
+import { getSessionUser } from '@/server/auth';
+import { getAdminCrmBoard } from '@/server/crm';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const viewMode = Astro.url.searchParams.get('view') === 'viewings' ? 'viewings' : 'board';
+const qParam = Astro.url.searchParams.get('q')?.trim() || '';
+const periodRaw = Astro.url.searchParams.get('period');
+const periodParam =
+  periodRaw === 'week' || periodRaw === 'month' || periodRaw === 'all' ? periodRaw : 'all';
+const partnerIdParam = Astro.url.searchParams.get('partner_id')?.trim() || '';
+
+const boardData = await getAdminCrmBoard(db, {
+  q: qParam || undefined,
+  period: periodParam,
+  partnerId: partnerIdParam || undefined,
+});
+
+const initialPayloadJson = JSON.stringify({
+  viewMode,
+  filters: { q: qParam, period: periodParam, partnerId: partnerIdParam },
+  stageLabels: CRM_STAGE_LABELS_VI,
+  viewingStatusLabels: CRM_VIEWING_STATUS_LABELS_VI,
+  board: boardData,
+}).replace(/</g, '\\u003c');
+---
+
+<AdminShell
+  title={viewMode === 'viewings' ? 'Lịch xem — Quản trị phongtrohcm.com' : 'Lead và CRM — Quản trị phongtrohcm.com'}
+  pageHeading={viewMode === 'viewings' ? 'Lịch xem' : 'Lead và CRM'}
+  activeNav={viewMode === 'viewings' ? 'lich-xem' : 'crm'}
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={boardData.sidebar}
+>
+  <div slot="topbar-right" class="crm-topbar-controls">
+    <form method="get" action="/admin/crm" class="crm-topbar-controls" id="crm-filter-form">
+      {viewMode === 'viewings' && <input type="hidden" name="view" value="viewings" />}
+      <div class="crm-search-wrap">
+        <span class="crm-search-ico" aria-hidden="true">
+          <Icon name="search" size="sm" />
+        </span>
+        <input
+          type="search"
+          name="q"
+          id="crm-search-input"
+          class="crm-search-input"
+          value={qParam}
+          placeholder="Tìm tên, số điện thoại, phòng"
+          aria-label="Tìm tên, số điện thoại, phòng"
+          spellcheck="false"
+        />
+      </div>
+
+      <select
+        name="partner_id"
+        id="crm-partner-filter"
+        class="crm-select"
+        aria-label="Lọc theo đối tác"
+      >
+        <option value="" selected={!partnerIdParam}>Tất cả đối tác</option>
+        <option value="self" selected={partnerIdParam === 'self'}>Chủ nhà tự đăng</option>
+        {
+          boardData.partners.map((p) => (
+            <option value={p.id} selected={partnerIdParam === p.id}>
+              {p.name}
+            </option>
+          ))
+        }
+      </select>
+
+      <select
+        name="period"
+        id="crm-period-filter"
+        class="crm-select"
+        aria-label="Khoảng thời gian"
+      >
+        <option value="week" selected={periodParam === 'week'}>Tuần này</option>
+        <option value="month" selected={periodParam === 'month'}>Tháng này</option>
+        <option value="all" selected={periodParam === 'all'}>Tất cả</option>
+      </select>
+    </form>
+
+    <button type="button" class="crm-btn-primary" id="crm-add-lead-btn">
+      + Thêm lead
+    </button>
+  </div>
+
+  <div id="crm-root" class="crm-wrap" data-view-mode={viewMode}>
+    {
+      viewMode === 'board' ? (
+        <>
+          <section class="crm-kpi-strip" aria-label="Chỉ số CRM" id="crm-kpi-strip">
+            <div class="crm-kpi-cell">
+              <span class="crm-kpi-label">Lead tuần này</span>
+              <strong class="crm-kpi-value" data-kpi="leads-week">
+                {boardData.kpis.leadsThisWeek}
+              </strong>
+              <span class="crm-kpi-sub" data-kpi="leads-delta">
+                {boardData.kpis.leadsDeltaVsLastWeek >= 0
+                  ? `+${boardData.kpis.leadsDeltaVsLastWeek}`
+                  : boardData.kpis.leadsDeltaVsLastWeek}{' '}
+                so với tuần trước
+              </span>
+            </div>
+            <div class="crm-kpi-cell">
+              <span class="crm-kpi-label">Lead → xem phòng</span>
+              <strong class="crm-kpi-value" data-kpi="lead-to-viewing">
+                {boardData.kpis.leadToViewingPct}%
+              </strong>
+              <span class="crm-kpi-sub" data-kpi="lead-to-viewing-ratio">
+                {boardData.kpis.leadToViewingNumerator}/{boardData.kpis.leadToViewingDenominator}
+              </span>
+            </div>
+            <div class="crm-kpi-cell">
+              <span class="crm-kpi-label">Xem → cọc</span>
+              <strong class="crm-kpi-value" data-kpi="viewing-to-deposit">
+                {boardData.kpis.viewingToDepositPct}%
+              </strong>
+              <span class="crm-kpi-sub" data-kpi="viewing-to-deposit-ratio">
+                {`${boardData.kpis.viewingToDepositNumerator}/${boardData.kpis.viewingToDepositDenominator}`}
+              </span>
+            </div>
+            <div class="crm-kpi-cell">
+              <span class="crm-kpi-label">Phản hồi trung bình</span>
+              <strong class="crm-kpi-value" data-kpi="avg-response">
+                {boardData.kpis.avgResponseMinutes != null
+                  ? `${boardData.kpis.avgResponseMinutes} phút`
+                  : '—'}
+              </strong>
+              <span class="crm-kpi-sub">mục tiêu dưới 15 phút</span>
+            </div>
+          </section>
+
+          <section class="crm-board" id="crm-board" aria-label="Bảng Kanban CRM">
+            {boardData.columns.map((col) => (
+              <div class="crm-col" data-crm-col={col.key}>
+                <div class="crm-col-head">
+                  <div class="crm-col-title-wrap">
+                    <h2 class="crm-col-title">{col.label}</h2>
+                    <span class="crm-col-count" data-col-count={col.key}>
+                      {col.count}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    class="crm-col-add"
+                    data-add-col={col.key}
+                    aria-label={`Thêm lead vào ${col.label}`}
+                    title={`Thêm lead vào ${col.label}`}
+                  >
+                    +
+                  </button>
+                </div>
+                <div class="crm-col-list" data-col-list={col.key}>
+                  {col.leads.length === 0 ? (
+                    <div class="crm-col-empty">Chưa có lead nào</div>
+                  ) : (
+                    col.leads.map((card) => (
+                      <article
+                        class:list={['crm-card', { 'is-overdue': card.overdue_minutes != null }]}
+                        draggable="true"
+                        tabindex="0"
+                        role="button"
+                        data-lead-id={card.id}
+                        data-lead-stage={card.stage}
+                      >
+                        <div class="crm-card-top">
+                          <span class="crm-card-name">{card.tenant_name}</span>
+                          <span
+                            class:list={[
+                              'crm-source-badge',
+                              { 'is-website': card.source_badge.tone === 'website' },
+                            ]}
+                          >
+                            {card.source_badge.label}
+                          </span>
+                        </div>
+                        <div class="crm-card-listing">{card.listing_summary}</div>
+                        <div class="crm-card-footer">
+                          <span>{card.footer_text}</span>
+                        </div>
+                      </article>
+                    ))
+                  )}
+                </div>
+              </div>
+            ))}
+          </section>
+
+          <p class="crm-board-hint">
+            Kéo thẻ sang cột kế tiếp để cập nhật. Mỗi lần chuyển cột được ghi lại để đối soát hoa hồng với chủ nhà.
+          </p>
+        </>
+      ) : (
+        <section class="crm-table-card" aria-label="Danh sách lịch xem phòng">
+          <div class="crm-viewings-wrap">
+            <table class="crm-table">
+            <thead>
+              <tr>
+                <th>Khách thuê</th>
+                <th>Phòng &amp; Đối tác</th>
+                <th>Lịch xem</th>
+                <th>Trạng thái</th>
+                <th>Địa chỉ chính xác</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="crm-viewings-tbody">
+              {boardData.viewings.length === 0 ? (
+                <tr>
+                  <td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">
+                    Chưa có lịch xem nào.
+                  </td>
+                </tr>
+              ) : (
+                boardData.viewings.map((v) => (
+                  <tr data-viewing-row={v.id}>
+                    <td>
+                      <strong>{v.tenant_name}</strong>
+                      <div style="font-size:12px;color:var(--muted);">{v.tenant_phone_e164 || '—'}</div>
+                    </td>
+                    <td>
+                      <div>{v.listing_title}</div>
+                      <div style="font-size:12px;color:var(--muted);">
+                        {v.partner_name || 'Chủ nhà tự đăng'}
+                      </div>
+                    </td>
+                    <td>{v.slot_label}</td>
+                    <td data-viewing-status={v.id}>
+                      {CRM_VIEWING_STATUS_LABELS_VI[v.status] || v.status}
+                    </td>
+                    <td>
+                      {v.exact_location_sent_at ? (
+                        <span style="color:#165e4c;font-weight:600;">Đã gửi</span>
+                      ) : (
+                        <span style="color:var(--muted);">Chưa gửi</span>
+                      )}
+                      {v.exact_address && (
+                        <div style="font-size:11px;color:var(--muted);margin-top:2px;">
+                          {v.exact_address}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <div class="crm-action-row">
+                        <button
+                          type="button"
+                          class="crm-btn-secondary"
+                          data-viewing-action="confirmed"
+                          data-viewing-id={v.id}
+                        >
+                          Xác nhận
+                        </button>
+                        <button
+                          type="button"
+                          class="crm-btn-secondary"
+                          data-viewing-action="done"
+                          data-viewing-id={v.id}
+                        >
+                          Đã xem
+                        </button>
+                        <button
+                          type="button"
+                          class="crm-btn-secondary"
+                          data-viewing-action="no_show"
+                          data-viewing-id={v.id}
+                        >
+                          Không đến
+                        </button>
+                        <button
+                          type="button"
+                          class="crm-btn-secondary"
+                          data-viewing-send-loc={v.id}
+                        >
+                          Gửi địa chỉ
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+          </div>
+        </section>
+      )
+    }
+  </div>
+
+  {/* Lead Detail Drawer */}
+  <div class="crm-backdrop" id="crm-detail-backdrop" hidden>
+    <div class="crm-drawer" role="dialog" aria-modal="true" aria-labelledby="crm-detail-title">
+      <div class="crm-drawer-head">
+        <div>
+          <h2 class="crm-drawer-title" id="crm-detail-title">Chi tiết lead</h2>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;" id="crm-detail-sub"></div>
+        </div>
+        <button type="button" class="crm-close-btn" id="crm-detail-close" aria-label="Đóng">
+          ×
+        </button>
+      </div>
+
+      <div id="crm-detail-feedback" class="crm-msg" hidden></div>
+
+      <div class="crm-section" id="crm-detail-info"></div>
+
+      <form class="crm-section" id="crm-stage-form">
+        <h3 class="crm-section-title">Cập nhật trạng thái &amp; hoa hồng</h3>
+        <div class="crm-field">
+          <label for="crm-stage-select">Giai đoạn</label>
+          <select id="crm-stage-select" name="stage">
+            <option value="new">Lead mới</option>
+            <option value="contacted">Đã liên hệ</option>
+            <option value="viewing_scheduled">Hẹn xem phòng</option>
+            <option value="viewed">Đã xem phòng</option>
+            <option value="deposited">Đã cọc</option>
+            <option value="closed_won">Đã chốt</option>
+            <option value="closed_lost">Đã hủy / mất</option>
+          </select>
+        </div>
+        <div class="crm-field" id="crm-commission-wrap" hidden>
+          <label for="crm-commission-input">Hoa hồng (VND)</label>
+          <input
+            type="number"
+            id="crm-commission-input"
+            name="commission_amount"
+            min="0"
+            step="10000"
+            placeholder="Nhập số tiền hoa hồng"
+            spellcheck="false"
+          />
+          <small id="crm-commission-hint" style="font-size:11px;color:var(--muted);"></small>
+        </div>
+        <div class="crm-field" id="crm-lost-reason-wrap" hidden>
+          <label for="crm-lost-reason-input">Lý do hủy / mất</label>
+          <input
+            type="text"
+            id="crm-lost-reason-input"
+            name="lost_reason"
+            placeholder="Ví dụ: Khách chọn phòng khác"
+            spellcheck="false"
+          />
+        </div>
+        <div class="crm-field">
+          <label for="crm-stage-note-input">Ghi chú chuyển trạng thái (tùy chọn)</label>
+          <input
+            type="text"
+            id="crm-stage-note-input"
+            name="note"
+            placeholder="Ví dụ: Đã cọc 3.300.000đ"
+            spellcheck="false"
+          />
+        </div>
+        <button type="submit" class="crm-btn-primary">Lưu trạng thái</button>
+      </form>
+
+      <div class="crm-section" id="crm-detail-viewings-wrap">
+        <h3 class="crm-section-title">Lịch xem phòng</h3>
+        <div id="crm-detail-viewings"></div>
+      </div>
+
+      <form class="crm-section" id="crm-note-form">
+        <h3 class="crm-section-title">Thêm ghi chú</h3>
+        <div class="crm-field">
+          <textarea
+            id="crm-note-input"
+            name="note"
+            rows="2"
+            placeholder="Ghi nhận trao đổi với khách hoặc chủ nhà..."
+            spellcheck="false"
+          ></textarea>
+        </div>
+        <button type="submit" class="crm-btn-secondary">Thêm ghi chú</button>
+      </form>
+
+      <div class="crm-section">
+        <h3 class="crm-section-title">Lịch sử CRM (không thể sửa/xóa)</h3>
+        <div class="crm-timeline" id="crm-detail-timeline"></div>
+      </div>
+    </div>
+  </div>
+
+  {/* Add Manual Lead Modal */}
+  <div class="crm-backdrop is-center" id="crm-add-backdrop" hidden>
+    <div class="crm-modal" role="dialog" aria-modal="true" aria-labelledby="crm-add-title">
+      <div class="crm-drawer-head">
+        <h2 class="crm-drawer-title" id="crm-add-title">Thêm lead mới</h2>
+        <button type="button" class="crm-close-btn" id="crm-add-close" aria-label="Đóng">
+          ×
+        </button>
+      </div>
+      <div id="crm-add-feedback" class="crm-msg" hidden style="margin-top:12px;"></div>
+      <form id="crm-add-form" style="display:flex;flex-direction:column;gap:12px;margin-top:14px;">
+        <div class="crm-field">
+          <label for="crm-add-name">Tên khách thuê *</label>
+          <input
+            type="text"
+            id="crm-add-name"
+            name="tenant_name"
+            required
+            placeholder="Ví dụ: Minh Anh"
+            spellcheck="false"
+          />
+        </div>
+        <div class="crm-field">
+          <label for="crm-add-phone">Số điện thoại (VN) *</label>
+          <input
+            type="tel"
+            id="crm-add-phone"
+            name="tenant_phone"
+            required
+            placeholder="09xx xxx xxx"
+            spellcheck="false"
+          />
+        </div>
+        <div class="crm-field">
+          <label for="crm-add-listing">Phòng quan tâm</label>
+          <select id="crm-add-listing" name="listing_id">
+            <option value="">— Chưa chọn phòng —</option>
+            {
+              boardData.listings
+                .filter((l) => Boolean(l.title && l.title.trim().length > 0))
+                .map((l) => (
+                  <option value={l.id} data-partner-id={l.partner_id ?? ''}>
+                    {l.title.trim()}
+                  </option>
+                ))
+            }
+          </select>
+        </div>
+        <div class="crm-field">
+          <label for="crm-add-stage">Giai đoạn</label>
+          <select id="crm-add-stage" name="stage">
+            <option value="new">Lead mới</option>
+            <option value="viewing_scheduled">Hẹn xem phòng</option>
+            <option value="deposited">Đã cọc</option>
+            <option value="closed_won">Đã chốt</option>
+          </select>
+        </div>
+        <div class="crm-field">
+          <label for="crm-add-message">Ghi chú ban đầu</label>
+          <textarea
+            id="crm-add-message"
+            name="message"
+            rows="2"
+            placeholder="Gọi lại trước 16:00..."
+            spellcheck="false"
+          ></textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" class="crm-btn-secondary" id="crm-add-cancel">Hủy</button>
+          <button type="submit" class="crm-btn-primary">Tạo lead</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script id="crm-seed-data" type="application/json" set:html={initialPayloadJson} />
+
+  <script>
+    const seedEl = document.getElementById('crm-seed-data');
+    const seed = seedEl ? JSON.parse(seedEl.textContent || '{}') : {};
+    const stageLabels: Record<string, string> = seed.stageLabels || {};
+    const viewingStatusLabels: Record<string, string> = seed.viewingStatusLabels || {};
+
+    const filterForm = document.getElementById('crm-filter-form') as HTMLFormElement | null;
+    const partnerFilter = document.getElementById('crm-partner-filter') as HTMLSelectElement | null;
+    const periodFilter = document.getElementById('crm-period-filter') as HTMLSelectElement | null;
+    partnerFilter?.addEventListener('change', () => filterForm?.submit());
+    periodFilter?.addEventListener('change', () => filterForm?.submit());
+
+    const colDefaultStage: Record<string, string> = {
+      new: 'new',
+      viewing: 'viewing_scheduled',
+      deposited: 'deposited',
+      closed: 'closed_won',
+    };
+
+    // Drag & Drop between Kanban columns
+    let draggedLeadId: string | null = null;
+
+    function bindCardInteractions() {
+      document.querySelectorAll<HTMLElement>('.crm-card[data-lead-id]').forEach((card) => {
+        card.addEventListener('dragstart', (e) => {
+          draggedLeadId = card.dataset.leadId || null;
+          e.dataTransfer?.setData('text/plain', draggedLeadId || '');
+        });
+        card.addEventListener('dragend', () => {
+          draggedLeadId = null;
+          document.querySelectorAll('.crm-col.is-drag-over').forEach((c) => c.classList.remove('is-drag-over'));
+        });
+        card.addEventListener('click', () => {
+          const id = card.dataset.leadId;
+          if (id) openLeadDetail(id);
+        });
+        card.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            const id = card.dataset.leadId;
+            if (id) openLeadDetail(id);
+          }
+        });
+      });
+    }
+
+    document.querySelectorAll<HTMLElement>('.crm-col[data-crm-col]').forEach((colEl) => {
+      colEl.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        colEl.classList.add('is-drag-over');
+      });
+      colEl.addEventListener('dragleave', () => {
+        colEl.classList.remove('is-drag-over');
+      });
+      colEl.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        colEl.classList.remove('is-drag-over');
+        const leadId = draggedLeadId || e.dataTransfer?.getData('text/plain') || '';
+        const colKey = colEl.dataset.crmCol || '';
+        const targetStage = colDefaultStage[colKey];
+        if (!leadId || !targetStage) return;
+
+        const res = await fetch(`/api/v1/admin/leads/${encodeURIComponent(leadId)}/stage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ stage: targetStage }),
+        });
+        if (res.ok) {
+          window.location.reload();
+        }
+      });
+    });
+
+    bindCardInteractions();
+
+    // Detail drawer
+    const detailBackdrop = document.getElementById('crm-detail-backdrop') as HTMLElement | null;
+    const detailClose = document.getElementById('crm-detail-close');
+    const detailTitle = document.getElementById('crm-detail-title');
+    const detailSub = document.getElementById('crm-detail-sub');
+    const detailInfo = document.getElementById('crm-detail-info');
+    const detailViewings = document.getElementById('crm-detail-viewings');
+    const detailTimeline = document.getElementById('crm-detail-timeline');
+    const detailFeedback = document.getElementById('crm-detail-feedback');
+
+    const stageForm = document.getElementById('crm-stage-form') as HTMLFormElement | null;
+    const stageSelect = document.getElementById('crm-stage-select') as HTMLSelectElement | null;
+    const commissionWrap = document.getElementById('crm-commission-wrap');
+    const commissionInput = document.getElementById('crm-commission-input') as HTMLInputElement | null;
+    const commissionHint = document.getElementById('crm-commission-hint');
+    const lostReasonWrap = document.getElementById('crm-lost-reason-wrap');
+    const lostReasonInput = document.getElementById('crm-lost-reason-input') as HTMLInputElement | null;
+    const stageNoteInput = document.getElementById('crm-stage-note-input') as HTMLInputElement | null;
+    const noteForm = document.getElementById('crm-note-form') as HTMLFormElement | null;
+    const noteInput = document.getElementById('crm-note-input') as HTMLTextAreaElement | null;
+
+    let activeLeadId: string | null = null;
+    let activeSuggestedCommission: number | null = null;
+
+    function syncStageExtraFields() {
+      const val = stageSelect?.value || '';
+      if (commissionWrap) commissionWrap.hidden = val !== 'closed_won';
+      if (lostReasonWrap) lostReasonWrap.hidden = val !== 'closed_lost';
+      if (val === 'closed_won' && commissionInput && !commissionInput.value && activeSuggestedCommission) {
+        commissionInput.value = String(activeSuggestedCommission);
+      }
+    }
+    stageSelect?.addEventListener('change', syncStageExtraFields);
+
+    function showDetailFeedback(text: string, ok: boolean) {
+      if (!detailFeedback) return;
+      detailFeedback.textContent = text;
+      detailFeedback.className = `crm-msg ${ok ? 'is-ok' : 'is-err'}`;
+      detailFeedback.hidden = false;
+    }
+
+    function escapeHtml(s: string): string {
+      return s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    async function openLeadDetail(leadId: string) {
+      activeLeadId = leadId;
+      if (detailFeedback) detailFeedback.hidden = true;
+      if (detailBackdrop) detailBackdrop.hidden = false;
+
+      const res = await fetch(`/api/v1/admin/leads/${encodeURIComponent(leadId)}`);
+      if (!res.ok) {
+        showDetailFeedback('Không tải được chi tiết lead.', false);
+        return;
+      }
+      const data = (await res.json()) as {
+        lead: {
+          tenant_name: string;
+          tenant_phone_e164: string | null;
+          source: string;
+          source_badge?: { label: string };
+          stage: string;
+          partner_name: string | null;
+          message: string | null;
+          commission_amount: number | null;
+          suggested_commission_amount: number | null;
+          lost_reason: string | null;
+        };
+        listing: {
+          title: string;
+          exact_address: string | null;
+        } | null;
+        viewings: Array<{
+          id: string;
+          slot_label: string;
+          status: string;
+          exact_location_sent_at: number | null;
+        }>;
+        events: Array<{
+          type: string;
+          from_stage: string | null;
+          to_stage: string | null;
+          note: string | null;
+          at: number;
+        }>;
+      };
+      const lead = data.lead;
+      const listing = data.listing;
+      activeSuggestedCommission = lead.suggested_commission_amount ?? null;
+
+      if (detailTitle) detailTitle.textContent = lead.tenant_name;
+      if (detailSub) {
+        detailSub.textContent = `${lead.tenant_phone_e164 || 'Chưa có SĐT'} · ${lead.source_badge?.label || lead.source}`;
+      }
+
+      if (detailInfo) {
+        detailInfo.innerHTML = `
+          <h3 class="crm-section-title">Thông tin khách &amp; phòng</h3>
+          <div style="font-size:13px;line-height:1.5;">
+            <div><strong>Đối tác:</strong> ${escapeHtml(lead.partner_name || 'Chủ nhà tự đăng')}</div>
+            <div><strong>Phòng:</strong> ${listing ? escapeHtml(listing.title) : 'Chưa gắn phòng'}</div>
+            ${listing?.exact_address ? `<div><strong>Địa chỉ chính xác:</strong> ${escapeHtml(listing.exact_address)}</div>` : ''}
+            ${lead.message ? `<div><strong>Lời nhắn:</strong> ${escapeHtml(lead.message)}</div>` : ''}
+          </div>
+        `;
+      }
+
+      if (stageSelect) stageSelect.value = lead.stage;
+      if (commissionInput) {
+        commissionInput.value =
+          lead.commission_amount != null
+            ? String(lead.commission_amount)
+            : activeSuggestedCommission != null
+              ? String(activeSuggestedCommission)
+              : '';
+      }
+      if (commissionHint) {
+        commissionHint.textContent =
+          activeSuggestedCommission != null
+            ? `Gợi ý theo % đối tác: ${activeSuggestedCommission.toLocaleString('vi-VN')}đ`
+            : 'Chưa có tỷ lệ % hoa hồng đối tác — nhập thủ công nếu có.';
+      }
+      if (lostReasonInput) lostReasonInput.value = lead.lost_reason || '';
+      if (stageNoteInput) stageNoteInput.value = '';
+      syncStageExtraFields();
+
+      if (detailViewings) {
+        if (!data.viewings || data.viewings.length === 0) {
+          detailViewings.innerHTML = '<div style="font-size:12px;color:var(--muted);">Chưa có lịch xem phòng.</div>';
+        } else {
+          detailViewings.innerHTML = data.viewings
+            .map(
+              (v: {
+                id: string;
+                slot_label: string;
+                status: string;
+                exact_location_sent_at: number | null;
+              }) => `
+            <div style="padding:8px 0;border-bottom:1px solid #eef1ef;">
+              <div style="font-size:13px;font-weight:600;">${escapeHtml(v.slot_label)} · ${escapeHtml(viewingStatusLabels[v.status] || v.status)}</div>
+              <div style="font-size:11px;color:var(--muted);margin:4px 0 8px;">
+                Địa chỉ chính xác: ${v.exact_location_sent_at ? 'Đã gửi' : 'Chưa gửi'}
+              </div>
+              <div class="crm-action-row">
+                <button type="button" class="crm-btn-secondary" data-drawer-viewing="${escapeHtml(v.id)}" data-status="confirmed">Xác nhận</button>
+                <button type="button" class="crm-btn-secondary" data-drawer-viewing="${escapeHtml(v.id)}" data-status="done">Đã xem</button>
+                <button type="button" class="crm-btn-secondary" data-drawer-viewing="${escapeHtml(v.id)}" data-status="no_show">Không đến</button>
+                <button type="button" class="crm-btn-secondary" data-drawer-send-loc="${escapeHtml(v.id)}">Gửi địa chỉ chính xác</button>
+              </div>
+            </div>
+          `
+            )
+            .join('');
+
+          detailViewings.querySelectorAll<HTMLButtonElement>('[data-drawer-viewing]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const vid = btn.dataset.drawerViewing;
+              const status = btn.dataset.status;
+              if (!vid || !status) return;
+              const r = await fetch(`/api/v1/admin/viewings/${encodeURIComponent(vid)}`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ status }),
+              });
+              if (r.ok && activeLeadId) {
+                showDetailFeedback('Đã cập nhật lịch xem phòng.', true);
+                await openLeadDetail(activeLeadId);
+              }
+            });
+          });
+
+          detailViewings.querySelectorAll<HTMLButtonElement>('[data-drawer-send-loc]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const vid = btn.dataset.drawerSendLoc;
+              if (!vid) return;
+              const r = await fetch(`/api/v1/admin/viewings/${encodeURIComponent(vid)}`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ send_exact_location: true }),
+              });
+              if (r.ok && activeLeadId) {
+                showDetailFeedback('Đã ghi nhận gửi địa chỉ chính xác.', true);
+                await openLeadDetail(activeLeadId);
+              }
+            });
+          });
+        }
+      }
+
+      if (detailTimeline) {
+        if (!data.events || data.events.length === 0) {
+          detailTimeline.innerHTML = '<div style="font-size:12px;color:var(--muted);">Chưa có sự kiện nào.</div>';
+        } else {
+          detailTimeline.innerHTML = data.events
+            .map(
+              (ev: {
+                type: string;
+                from_stage: string | null;
+                to_stage: string | null;
+                note: string | null;
+                at: number;
+              }) => {
+                const dt = new Date(ev.at * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+                const transition =
+                  ev.type === 'stage_change'
+                    ? `${stageLabels[ev.from_stage || ''] || ev.from_stage || 'Mới'} → ${stageLabels[ev.to_stage || ''] || ev.to_stage || ''}`
+                    : ev.type;
+                return `
+                  <div class="crm-timeline-item">
+                    <div class="crm-timeline-meta">${escapeHtml(dt)} · ${escapeHtml(transition)}</div>
+                    ${ev.note ? `<div>${escapeHtml(ev.note)}</div>` : ''}
+                  </div>
+                `;
+              }
+            )
+            .join('');
+        }
+      }
+    }
+
+    detailClose?.addEventListener('click', () => {
+      if (detailBackdrop) detailBackdrop.hidden = true;
+    });
+    detailBackdrop?.addEventListener('click', (e) => {
+      if (e.target === detailBackdrop) detailBackdrop.hidden = true;
+    });
+
+    stageForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeLeadId || !stageSelect) return;
+      const stage = stageSelect.value;
+      const payload: Record<string, unknown> = {
+        stage,
+        note: stageNoteInput?.value?.trim() || undefined,
+      };
+      if (stage === 'closed_won' && commissionInput?.value?.trim()) {
+        payload.commission_amount = Number(commissionInput.value.trim());
+      }
+      if (stage === 'closed_lost') {
+        payload.lost_reason = lostReasonInput?.value?.trim() || undefined;
+      }
+      const res = await fetch(`/api/v1/admin/leads/${encodeURIComponent(activeLeadId)}/stage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        window.location.reload();
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: { message_vi?: string } };
+        showDetailFeedback(err?.error?.message_vi || 'Không thể cập nhật trạng thái.', false);
+      }
+    });
+
+    noteForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeLeadId || !noteInput) return;
+      const note = noteInput.value.trim();
+      if (!note) return;
+      const res = await fetch(`/api/v1/admin/leads/${encodeURIComponent(activeLeadId)}/note`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ note }),
+      });
+      if (res.ok) {
+        noteInput.value = '';
+        showDetailFeedback('Đã thêm ghi chú.', true);
+        await openLeadDetail(activeLeadId);
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: { message_vi?: string } };
+        showDetailFeedback(err?.error?.message_vi || 'Không thể thêm ghi chú.', false);
+      }
+    });
+
+    // Viewings table quick actions (?view=viewings)
+    document.querySelectorAll<HTMLButtonElement>('[data-viewing-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const vid = btn.dataset.viewingId;
+        const status = btn.dataset.viewingAction;
+        if (!vid || !status) return;
+        const r = await fetch(`/api/v1/admin/viewings/${encodeURIComponent(vid)}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ status }),
+        });
+        if (r.ok) window.location.reload();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-viewing-send-loc]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const vid = btn.dataset.viewingSendLoc;
+        if (!vid) return;
+        const r = await fetch(`/api/v1/admin/viewings/${encodeURIComponent(vid)}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ send_exact_location: true }),
+        });
+        if (r.ok) window.location.reload();
+      });
+    });
+
+    // Add Manual Lead Modal
+    const addBackdrop = document.getElementById('crm-add-backdrop') as HTMLElement | null;
+    const addBtn = document.getElementById('crm-add-lead-btn');
+    const addClose = document.getElementById('crm-add-close');
+    const addCancel = document.getElementById('crm-add-cancel');
+    const addForm = document.getElementById('crm-add-form') as HTMLFormElement | null;
+    const addStageSelect = document.getElementById('crm-add-stage') as HTMLSelectElement | null;
+    const addFeedback = document.getElementById('crm-add-feedback');
+
+    function openAddModal(colKey?: string) {
+      if (addFeedback) addFeedback.hidden = true;
+      if (colKey && addStageSelect && colDefaultStage[colKey]) {
+        addStageSelect.value = colDefaultStage[colKey];
+      }
+      if (addBackdrop) addBackdrop.hidden = false;
+    }
+
+    addBtn?.addEventListener('click', () => openAddModal());
+    document.querySelectorAll<HTMLButtonElement>('[data-add-col]').forEach((btn) => {
+      btn.addEventListener('click', () => openAddModal(btn.dataset.addCol));
+    });
+    addClose?.addEventListener('click', () => {
+      if (addBackdrop) addBackdrop.hidden = true;
+    });
+    addCancel?.addEventListener('click', () => {
+      if (addBackdrop) addBackdrop.hidden = true;
+    });
+    addBackdrop?.addEventListener('click', (e) => {
+      if (e.target === addBackdrop) addBackdrop.hidden = true;
+    });
+
+    addForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(addForm);
+      const res = await fetch('/api/v1/admin/leads', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          tenant_name: String(fd.get('tenant_name') || ''),
+          tenant_phone: String(fd.get('tenant_phone') || ''),
+          listing_id: String(fd.get('listing_id') || '') || null,
+          stage: String(fd.get('stage') || 'new'),
+          message: String(fd.get('message') || '') || null,
+        }),
+      });
+      if (res.ok) {
+        window.location.reload();
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: { message_vi?: string } };
+        if (addFeedback) {
+          addFeedback.textContent = err?.error?.message_vi || 'Không thể tạo lead.';
+          addFeedback.className = 'crm-msg is-err';
+          addFeedback.hidden = false;
+        }
+      }
+    });
+  </script>
+</AdminShell>

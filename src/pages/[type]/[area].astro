@@ -1,0 +1,103 @@
+---
+import CollectionPage from '@/components/CollectionPage.astro';
+import { getDistrictPriceInsights } from '@/db/price-insights';
+import { buildDistrictAnswerCopy, buildDistrictFaqs } from '@/lib/ai-seo-copy';
+import { createDb } from '@/db';
+import {
+  getAllAreasWithCounts,
+  getAreaBySlug,
+  getAreaWardsWithCounts,
+  getCollectionListings,
+  getPageIndexRow,
+} from '@/db/collections';
+import { parseCollectionUrlQuery } from '@/lib/collection-query';
+import {
+  getAreaSeoIntro,
+  resolveAreaUrlSlug,
+  resolveCollectionRobots,
+  resolveCollectionType,
+} from '@/lib/collections';
+
+const rawType = Astro.params.type ?? '';
+const rawArea = Astro.params.area ?? '';
+
+const typeConfig = resolveCollectionType(rawType);
+if (!typeConfig) {
+  Astro.response.status = 404;
+  return Astro.rewrite('/404');
+}
+
+const db = createDb(Astro.locals.runtime.env.DB);
+const resolvedArea = resolveAreaUrlSlug(rawArea);
+const area = await getAreaBySlug(db, resolvedArea.dbSlug);
+if (!area) {
+  Astro.response.status = 404;
+  return Astro.rewrite('/404');
+}
+
+if (resolvedArea.needsRedirect) {
+  return Astro.redirect(
+    `/${typeConfig.slug}/${resolvedArea.canonicalUrlSlug}${Astro.url.search}`,
+    301
+  );
+}
+
+const cleanPath = `/${typeConfig.slug}/${resolvedArea.canonicalUrlSlug}`;
+const areaWards = await getAreaWardsWithCounts(db, area.id);
+const wardBySlug = new Map(areaWards.map((w) => [w.slug, w]));
+
+const parsed = parseCollectionUrlQuery(Astro.url.searchParams, {
+  wardLookup: (slug) => wardBySlug.get(slug),
+});
+const selectedWard = parsed.wardSlug ? wardBySlug.get(parsed.wardSlug) : undefined;
+
+const [{ items, totalCount, verifiedCount, stats }, allAreas, indexRow, priceInsights] = await Promise.all([
+  getCollectionListings(db, {
+    areaId: area.id,
+    wardId: selectedWard?.id,
+    dbType: typeConfig.dbType,
+    forceEmpty: typeConfig.dbType === null,
+    priceMin: parsed.priceMin,
+    priceMax: parsed.priceMax,
+    areaM2Min: parsed.areaM2Min,
+    areaM2Max: parsed.areaM2Max,
+    furniture: parsed.furniture,
+    verified: parsed.verified,
+    sort: parsed.sort,
+  }),
+  getAllAreasWithCounts(db),
+  getPageIndexRow(db, cleanPath),
+  getDistrictPriceInsights(db, { id: area.id, slug: area.slug, name: area.name }),
+]);
+
+const seo = resolveCollectionRobots({
+  cleanPath,
+  hasQueryParams: Astro.url.search.length > 0,
+  pageIndexRow: indexRow,
+});
+---
+
+<CollectionPage
+  title={`${typeConfig.label} ${area.name} TP.HCM · Ảnh thật, giá rõ | phongtrohcm.com`}
+  description={`Tìm ${typeConfig.label.toLowerCase()} tại ${area.name}, TP.HCM. Công khai rõ giá thuê, điện, nước, xe, wifi và rác.`}
+  canonicalUrl={seo.canonicalUrl}
+  robots={seo.robots}
+  indexable={seo.indexable}
+  h1={`${typeConfig.label} ${area.name}`}
+  breadcrumbLabel={`${typeConfig.label} ${area.name}`}
+  searchLabel={area.name}
+  cleanPath={cleanPath}
+  items={items}
+  totalCount={totalCount}
+  priceInsights={priceInsights}
+  answerCopy={buildDistrictAnswerCopy(priceInsights)}
+  faqs={buildDistrictFaqs(priceInsights)}
+  verifiedCount={verifiedCount}
+  stats={stats}
+  wards={areaWards}
+  wardsHeading={`Phòng trọ ${area.name} theo phường`}
+  nearbyAreas={allAreas.filter((a) => a.slug !== area.slug)}
+  seoIntro={getAreaSeoIntro(area.slug, area.name)}
+  filters={parsed.filters}
+  apiContext={{ area: area.slug, type: typeConfig.dbType ?? undefined }}
+/>

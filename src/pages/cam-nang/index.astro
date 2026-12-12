@@ -1,0 +1,338 @@
+---
+import TopBar from '@/components/ui/TopBar.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { createDb } from '@/db';
+import {
+  ARTICLE_CATEGORY_LABELS,
+  ARTICLE_CATEGORIES,
+  articleHref,
+  buildCamNangBreadcrumb,
+  buildCamNangCollectionJsonLd,
+  buildCamNangIndexMeta,
+  buildCoverSrcSet,
+  CAM_NANG_BASE,
+  coverMediaUrl,
+  isArticleCategory,
+  type ArticleCategory,
+} from '@/lib/cam-nang';
+import { getPublishedCategoryCounts, listPublishedArticles } from '@/server/cam-nang';
+
+const db = createDb(Astro.locals.runtime.env.DB);
+const rawCategory = Astro.url.searchParams.get('category') ?? '';
+const category = isArticleCategory(rawCategory) ? (rawCategory as ArticleCategory) : null;
+const pageParam = Number(Astro.url.searchParams.get('page') ?? '1');
+const page = Number.isFinite(pageParam) && pageParam > 0 ? Math.floor(pageParam) : 1;
+
+const [list, counts] = await Promise.all([
+  listPublishedArticles(db, { category: category ?? undefined, page }),
+  getPublishedCategoryCounts(db),
+]);
+
+const meta = buildCamNangIndexMeta(list.eligible_total);
+
+if (meta.robots) {
+  Astro.response.headers.set('X-Robots-Tag', meta.robots);
+}
+
+const buildPageHref = (targetPage: number) => {
+  const params = new URLSearchParams();
+  if (category) params.set('category', category);
+  if (targetPage > 1) params.set('page', String(targetPage));
+  const qs = params.toString();
+  return qs ? `${CAM_NANG_BASE}?${qs}` : CAM_NANG_BASE;
+};
+
+const canonicalUrl = `https://phongtrohcm.com${buildPageHref(page)}`;
+const headingLabel = category ? ARTICLE_CATEGORY_LABELS[category] : null;
+
+const formatDate = (ts: number | null) => {
+  if (!ts) return '';
+  const ict = new Date(ts * 1000 + 7 * 60 * 60 * 1000);
+  return `${String(ict.getUTCDate()).padStart(2, '0')}/${String(ict.getUTCMonth() + 1).padStart(2, '0')}/${ict.getUTCFullYear()}`;
+};
+
+const jsonLd = [
+  ...buildCamNangCollectionJsonLd({
+    articles: list.items.map((a) => ({ slug: a.slug, title: a.title })),
+    categoryLabel: headingLabel,
+  }),
+  buildCamNangBreadcrumb([
+    { name: 'Trang chủ', url: 'https://phongtrohcm.com/' },
+    { name: 'Cẩm nang thuê trọ', url: 'https://phongtrohcm.com/cam-nang' },
+    ...(headingLabel ? [{ name: headingLabel }] : []),
+  ]),
+];
+---
+
+<BaseLayout
+  title={meta.title}
+  description={meta.description}
+  robots={meta.robots || undefined}
+  canonicalUrl={canonicalUrl}
+  jsonLd={jsonLd}
+  hasTabBar={true}
+>
+  <div class="sp-mobile-chrome">
+    <TopBar />
+  </div>
+
+  <DesktopHeader active="guide" />
+
+  <main class="cn-main">
+    <nav class="sp-crumb t-cap subtle" aria-label="Đường dẫn">
+      <a href="/">Trang chủ</a>
+      <span aria-hidden="true">/</span>
+      <span>Cẩm nang</span>
+      {
+        headingLabel ? (
+          <Fragment>
+            <span aria-hidden="true">/</span>
+            <span>{headingLabel}</span>
+          </Fragment>
+        ) : null
+      }
+    </nav>
+
+    <header class="cn-hero">
+      <p class="eyebrow t-cap subtle">Cẩm nang thuê trọ</p>
+      <h1 class="t-display">
+        {headingLabel ?? 'Cẩm nang thuê trọ TP.HCM'}
+      </h1>
+      <p class="cn-lede">
+        Kinh nghiệm thực tế khi thuê phòng trọ: giá theo khu vực, phòng gần trường, checklist xem
+        phòng và cách tránh lừa cọc.
+      </p>
+    </header>
+
+    <nav class="cn-chips" aria-label="Lọc theo chủ đề">
+      <a class:list={['chip', { on: !category }]} href={CAM_NANG_BASE}>Tất cả</a>
+      {
+        ARTICLE_CATEGORIES.map((cat) => (
+          <a
+            class:list={['chip', { on: category === cat }]}
+            href={`${CAM_NANG_BASE}?category=${cat}`}
+          >
+            {ARTICLE_CATEGORY_LABELS[cat]}
+            <span class="count">{counts[cat]}</span>
+          </a>
+        ))
+      }
+    </nav>
+
+    {
+      list.items.length === 0 ? (
+        <div class="cn-empty">
+          <p>Chưa có bài viết nào trong mục này.</p>
+          <a class="btn btn-outline" href="/phong-tro">Xem phòng trọ theo quận</a>
+        </div>
+      ) : (
+        <section class="cn-grid" aria-label="Danh sách bài viết">
+          {list.items.map((article) => (
+            <a class="cn-card" href={articleHref(article.slug)} data-testid="cn-card">
+              <div class="cn-card-cover">
+                {article.cover_r2_key ? (
+                  <img
+                    src={coverMediaUrl(article.cover_r2_key, 480)}
+                    srcset={buildCoverSrcSet(article.cover_r2_key)}
+                    sizes="(max-width: 1023px) calc(100vw - 32px), 384px"
+                    alt={article.cover_alt ?? article.title}
+                    loading="lazy"
+                    width="960"
+                    height="540"
+                  />
+                ) : (
+                  <div class="cn-card-cover-fallback" aria-hidden="true">📚</div>
+                )}
+              </div>
+              <div class="cn-card-body">
+                <p class="t-cap subtle cn-card-cat">
+                  {ARTICLE_CATEGORY_LABELS[article.category]}
+                </p>
+                <h2 class="cn-card-title">{article.title}</h2>
+                <p class="cn-card-excerpt">{article.excerpt}</p>
+                <p class="t-cap subtle cn-card-meta">
+                  {formatDate(article.published_at)}
+                </p>
+              </div>
+            </a>
+          ))}
+        </section>
+      )
+    }
+
+    {
+      list.page_count > 1 && (
+        <nav class="cn-pager" aria-label="Phân trang">
+          {page > 1 ? (
+            <a class="btn btn-outline btn-sm" href={buildPageHref(page - 1)} rel="prev">
+              ← Trang trước
+            </a>
+          ) : (
+            <span />
+          )}
+          <span class="cn-pager-info subtle">
+            Trang {page}/{list.page_count}
+          </span>
+          {page < list.page_count ? (
+            <a class="btn btn-outline btn-sm" href={buildPageHref(page + 1)} rel="next">
+              Trang sau →
+            </a>
+          ) : (
+            <span />
+          )}
+        </nav>
+      )
+    }
+
+    <section class="cn-links" aria-label="Liên kết nhanh">
+      <a href="/phong-tro">Phòng trọ theo quận →</a>
+      <a href="/gan-truong">Phòng trọ gần trường →</a>
+    </section>
+  </main>
+
+  <Footer />
+
+  <div class="sp-mobile-chrome">
+    <TabBar active="search" />
+  </div>
+</BaseLayout>
+
+<style>
+  .cn-main {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 16px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .cn-main :global(.sp-crumb) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cn-main :global(.sp-crumb a) {
+    color: var(--brand);
+    font-weight: 500;
+  }
+  .cn-hero {
+    margin-top: 12px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .cn-hero :global(.eyebrow) {
+    margin-bottom: 4px;
+  }
+  .cn-lede {
+    margin-top: 8px;
+    color: var(--ink-2);
+    font-size: 15px;
+    line-height: 23px;
+  }
+  .cn-chips {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 16px;
+  }
+  .cn-grid {
+    display: grid;
+    gap: 16px;
+    margin-top: 16px;
+  }
+  .cn-card {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    background: #fff;
+    border-radius: var(--r-md);
+    overflow: hidden;
+    box-shadow: var(--sh-1);
+    text-decoration: none;
+  }
+  .cn-card-cover {
+    aspect-ratio: 16 / 9;
+    background: var(--brand-50, #eef6f7);
+  }
+  .cn-card-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .cn-card-cover-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    font-size: 40px;
+  }
+  .cn-card-body {
+    padding: 14px 16px 16px;
+    display: grid;
+    gap: 6px;
+  }
+  .cn-card-cat {
+    font-weight: 600;
+    color: var(--brand);
+  }
+  .cn-card-title {
+    font-size: 17px;
+    line-height: 24px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+  }
+  .cn-card-excerpt {
+    font-size: 14px;
+    line-height: 21px;
+    color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .cn-card-meta {
+    margin-top: 2px;
+  }
+  .cn-empty {
+    margin-top: 24px;
+    display: grid;
+    gap: 12px;
+    justify-items: start;
+    color: var(--ink-2);
+  }
+  .cn-pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 20px;
+  }
+  .cn-pager-info {
+    font-size: 13px;
+  }
+  .cn-links {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+  .cn-links a {
+    color: var(--brand);
+    font-weight: 500;
+  }
+  @media (min-width: 1024px) {
+    .sp-mobile-chrome {
+      display: none;
+    }
+    .cn-main {
+      padding: 28px 32px 64px;
+    }
+    .cn-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+</style>

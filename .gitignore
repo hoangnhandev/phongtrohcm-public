@@ -1,0 +1,37 @@
+# secrets and local env
+.dev.vars
+.env
+.env.*
+!.env.example
+
+# dependencies and build
+node_modules/
+dist/
+build/
+.output/
+.astro/
+.wrangler/
+.vercel/
+.cache/
+
+# tests and tooling
+coverage/
+test-results/
+playwright-report/
+playwright/.cache/
+.lighthouseci/
+*.tsbuildinfo
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# keys
+*.pem
+*.key
+secrets/
+
+# agent session files
+.agents/

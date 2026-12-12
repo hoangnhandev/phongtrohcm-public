@@ -1,0 +1,183 @@
+---
+import Icon from '@/components/Icon.astro';
+
+interface Props {
+  showBack?: boolean;
+  title?: string;
+  backHref?: string;
+}
+
+const { showBack = false, title, backHref = '/' } = Astro.props;
+const sessionUser = Astro.locals.sessionUser;
+const accountLabel = sessionUser ? (sessionUser.display_name?.trim() || 'Tài khoản') : 'Đăng nhập';
+---
+
+{
+  showBack ? (
+    <header class="navbar">
+      <a href={backHref} class="iconbtn" aria-label="Quay lại">
+        <Icon name="chevron-left" />
+      </a>
+      <h1>{title ?? ''}</h1>
+      <span aria-hidden="true" />
+    </header>
+  ) : (
+    <>
+      <header class="topbar">
+        <a href="/" class="brand" aria-label="phongtrohcm.com trang chủ">
+          <img src="/brand/logo-icon.svg" alt="" class="mark" width="30" height="30" />
+          <img src="/brand/wordmark.svg" alt="phongtrohcm.com" class="word" height="17" />
+        </a>
+        <div class="row" style="gap: 0">
+          <a href="/yeu-thich" class="iconbtn" aria-label="Yêu thích">
+            <Icon name="heart" />
+          </a>
+          <button
+            type="button"
+            class="iconbtn"
+            aria-label="Mở menu"
+            aria-expanded="false"
+            aria-controls="mobile-menu-sheet"
+            data-mobile-menu-open
+          >
+            <Icon name="menu" />
+          </button>
+        </div>
+      </header>
+
+      <div
+        id="mobile-menu-backdrop"
+        class="sheet-backdrop"
+        hidden
+        data-mobile-menu-backdrop
+      >
+        <div
+          id="mobile-menu-sheet"
+          class="sheet mobile-menu-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mobile-menu-title"
+          tabindex="-1"
+        >
+          <div class="sheet-grab" aria-hidden="true" />
+          <div class="sheet-head">
+            <h2 id="mobile-menu-title">Menu</h2>
+            <button
+              type="button"
+              class="iconbtn"
+              aria-label="Đóng menu"
+              data-mobile-menu-close
+            >
+              <Icon name="x" />
+            </button>
+          </div>
+          <nav class="sheet-body" aria-label="Menu điều hướng">
+            <div class="group mobile-menu-links">
+              <a class="li" href="/">
+                <span class="grow">Tìm phòng</span>
+                <Icon name="chevron-right" size="sm" class="subtle" />
+              </a>
+              <a class="li" href="/gan-truong">
+                <span class="grow">Gần trường</span>
+                <Icon name="chevron-right" size="sm" class="subtle" />
+              </a>
+              <a class="li" href="/phong-tro">
+                <span class="grow">Theo quận</span>
+                <Icon name="chevron-right" size="sm" class="subtle" />
+              </a>
+              <a class="li" href="/cam-nang">
+                <span class="grow">Cẩm nang</span>
+                <Icon name="chevron-right" size="sm" class="subtle" />
+              </a>
+              <a class="li" href="/cach-xac-minh">
+                <span class="grow">Cách xác minh</span>
+                <Icon name="chevron-right" size="sm" class="subtle" />
+              </a>
+            </div>
+            <div class="mobile-menu-actions">
+              <a class="btn btn-outline btn-block" href="/tai-khoan">
+                {accountLabel}
+              </a>
+              <a class="btn btn-primary btn-block" href="/chu-nha/dang-tin">
+                <Icon name="plus" size="sm" />
+                Đăng phòng miễn phí
+              </a>
+            </div>
+          </nav>
+        </div>
+      </div>
+
+      <script>
+        const openBtn = document.querySelector<HTMLButtonElement>('[data-mobile-menu-open]');
+        const backdrop = document.querySelector<HTMLElement>('[data-mobile-menu-backdrop]');
+        const sheet = document.getElementById('mobile-menu-sheet');
+        const closeBtn = document.querySelector<HTMLButtonElement>('[data-mobile-menu-close]');
+
+        if (openBtn && backdrop && sheet) {
+          const getFocusable = () =>
+            Array.from(
+              sheet.querySelectorAll<HTMLElement>(
+                'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+              )
+            );
+
+          const openMenu = () => {
+            backdrop.hidden = false;
+            backdrop.classList.add('open');
+            openBtn.setAttribute('aria-expanded', 'true');
+            const focusable = getFocusable();
+            (focusable[0] ?? sheet).focus();
+          };
+
+          const closeMenu = () => {
+            backdrop.classList.remove('open');
+            backdrop.hidden = true;
+            openBtn.setAttribute('aria-expanded', 'false');
+            openBtn.focus();
+          };
+
+          openBtn.addEventListener('click', openMenu);
+          closeBtn?.addEventListener('click', closeMenu);
+          backdrop.addEventListener('click', (e) => {
+            if (e.target === backdrop) closeMenu();
+          });
+
+          document.addEventListener('keydown', (e) => {
+            if (backdrop.hidden) return;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              closeMenu();
+              return;
+            }
+            if (e.key === 'Tab') {
+              const focusable = getFocusable();
+              if (focusable.length === 0) return;
+              const first = focusable[0]!;
+              const last = focusable[focusable.length - 1]!;
+              if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault();
+                last.focus();
+              } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+              }
+            }
+          });
+        }
+      </script>
+    </>
+  )
+}
+
+<style>
+  .mobile-menu-links .li {
+    font-size: 16px;
+    font-weight: 500;
+    min-height: 48px;
+  }
+  .mobile-menu-actions {
+    display: grid;
+    gap: 10px;
+    margin-top: 4px;
+  }
+</style>

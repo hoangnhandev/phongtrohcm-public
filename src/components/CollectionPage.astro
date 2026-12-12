@@ -1,0 +1,2141 @@
+---
+import Icon from '@/components/Icon.astro';
+import ListingCard from '@/components/ListingCard.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import TabBar from '@/components/ui/TabBar.astro';
+import TopBar from '@/components/ui/TopBar.astro';
+import type { AreaStatsSummary } from '@/db/area-stats';
+import type { CollectionListingItem, MapSchoolMarker, WardWithCount } from '@/db/collections';
+import type { HomeAreaCount } from '@/db/public-listings';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { hasKnownArea } from '@/lib/area';
+import {
+  buildCollectionQueryUrl,
+  type ActiveCollectionFilters,
+} from '@/lib/collection-query';
+import { areaCollectionHref } from '@/lib/home-helpers';
+import { buildMediaImgProps } from '@/lib/media';
+import {
+  buildBreadcrumbJsonLd,
+  buildCollectionItemListJsonLd,
+  buildOgImageUrl,
+} from '@/lib/seo';
+import type { SortValue } from '@/server/listings-search';
+
+import type { DistrictPriceInsights, HcmDistrictSummaryRow } from '@/lib/price-insights';
+import { buildDatasetJsonLd, buildFaqPageJsonLd, type FaqItem } from '@/lib/ai-seo-copy';
+import { formatPriceCard, formatPriceShort } from '@/lib/home-helpers';
+
+interface Props {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  robots: string;
+  indexable: boolean;
+  h1: string;
+  breadcrumbLabel: string;
+  searchLabel: string;
+  cleanPath: string;
+  items: CollectionListingItem[];
+  totalCount: number;
+  verifiedCount: number;
+  stats: AreaStatsSummary | null;
+  wards: WardWithCount[];
+  wardsHeading?: string;
+  nearbyAreas: HomeAreaCount[];
+  seoIntro: string;
+  filters: ActiveCollectionFilters;
+  isSchoolPage?: boolean;
+  schools?: MapSchoolMarker[];
+  ogImage?: string | null;
+  /** "Đọc cẩm nang {khu vực/trường}" backlink when a published article exists (issue #57). */
+  camNang?: { href: string; title: string } | null;
+  priceInsights?: DistrictPriceInsights | null;
+  answerCopy?: string | null;
+  faqs?: FaqItem[];
+  hcmSummary?: HcmDistrictSummaryRow[] | null;
+  apiContext?: {
+    area?: string;
+    ward?: string;
+    school?: string;
+    type?: string;
+    lockedPriceMin?: number;
+    lockedPriceMax?: number;
+  };
+}
+
+const {
+  title,
+  description,
+  canonicalUrl,
+  robots,
+  indexable,
+  h1,
+  breadcrumbLabel,
+  searchLabel,
+  cleanPath,
+  items,
+  totalCount,
+  verifiedCount: _verifiedCount,
+  stats,
+  wards,
+  wardsHeading,
+  nearbyAreas,
+  seoIntro,
+  filters,
+  isSchoolPage = false,
+  schools = [],
+  ogImage = null,
+  camNang = null,
+  priceInsights = null,
+  answerCopy = null,
+  faqs = [],
+  hcmSummary = null,
+  apiContext = {},
+} = Astro.props;
+
+const initialViewList = Astro.url.searchParams.get('view') === 'list';
+
+function formatShortPrice(priceMonth: number): string {
+  return formatPriceShort(priceMonth);
+}
+
+function formatFullPrice(priceMonth: number): string {
+  return formatPriceCard(priceMonth);
+}
+
+function buildCompactSummary(item: CollectionListingItem): string {
+  const parts: string[] = [];
+  if (item.costs?.elec_price) {
+    parts.push(`Điện ${item.costs.elec_price.toLocaleString('vi-VN')}đ`);
+  }
+  if (item.costs?.water_mode === 'per_person' && item.costs.water_price) {
+    parts.push(`Nước ${Math.round(item.costs.water_price / 1000)}k/người`);
+  } else if (item.costs?.water_mode === 'per_m3' && item.costs.water_price) {
+    parts.push(`Nước ${Math.round(item.costs.water_price / 1000)}k/m³`);
+  }
+  if (item.nearest_school_name && item.nearest_school_km !== null) {
+    const km = String(Math.round(item.nearest_school_km * 10) / 10).replace('.', ',');
+    parts.push(`${km} km ${item.nearest_school_name}`);
+  }
+  return (
+    parts.join(' · ') ||
+    (hasKnownArea(item.area_m2) ? `${item.area_m2} m² · ${item.ward_name}` : item.ward_name)
+  );
+}
+
+const mapPinsData = items.map((item) => {
+  const coverImg = item.cover_key
+    ? buildMediaImgProps({
+        r2KeyBase: item.cover_key,
+        width: item.cover_width ?? 480,
+        height: item.cover_height ?? 360,
+        sizes: '96px',
+      })
+    : null;
+  return {
+    id: item.id,
+    slug: item.slug,
+    title: item.title,
+    price_month: item.price_month,
+    price_short: formatShortPrice(item.price_month),
+    price_full: formatFullPrice(item.price_month),
+    public_lat: item.public_lat,
+    public_lng: item.public_lng,
+    is_managed: item.is_managed,
+    is_verified: false,
+    cover_url: coverImg?.src ?? null,
+    cover_srcset: coverImg?.srcset ?? null,
+    summary_line: buildCompactSummary(item),
+    href: `/phong/${item.slug}-${item.public_id}`,
+  };
+});
+
+const firstPin = mapPinsData[0] ?? null;
+const mapPayloadJson = JSON.stringify({
+  listings: mapPinsData,
+  schools,
+  apiContext,
+  initialViewList,
+});
+
+const nofollowRel = indexable ? undefined : 'nofollow';
+
+const activeFilterCount =
+  (filters.verified ? 1 : 0) +
+  (filters.priceBand ? 1 : 0) +
+  (filters.wardSlug ? 1 : 0) +
+  (filters.areaM2 ? 1 : 0) +
+  (filters.furniture ? 1 : 0);
+
+const hasActiveQueryFilters = Astro.url.search.length > 0;
+
+function buildFilterUrl(overrides: Record<string, string | null | undefined>): string {
+  return buildCollectionQueryUrl(cleanPath, Astro.url.search, overrides);
+}
+
+const sortLabels: Record<SortValue, string> = {
+  moi: 'Mới cập nhật',
+  'gia-tang': 'Giá thấp đến cao',
+  'gia-giam': 'Giá cao đến thấp',
+  'gan-truong': 'Gần trường nhất',
+};
+
+const nextSortOrder: SortValue[] = isSchoolPage
+  ? ['gan-truong', 'moi', 'gia-tang', 'gia-giam']
+  : ['moi', 'gia-tang', 'gia-giam'];
+const sortOptions = nextSortOrder.map((value) => ({
+  value,
+  label: sortLabels[value],
+  active: filters.sort === value,
+  href: buildFilterUrl({
+    sap_xep: value === (isSchoolPage ? 'gan-truong' : 'moi') ? null : value,
+  }),
+}));
+
+const clearPriceHref = buildFilterUrl({ gia: null });
+
+// Popular price range from area_stats median or items
+let popularPriceLabel = '3,5–5,5 triệu';
+if (stats?.median_price) {
+  const medM = stats.median_price / 1_000_000;
+  const low = Math.max(1.5, Math.round((medM - 1) * 2) / 2);
+  const high = Math.round((medM + 1) * 2) / 2;
+  popularPriceLabel = `${String(low).replace('.', ',')}–${String(high).replace('.', ',')} triệu`;
+} else if (items.length > 0) {
+  const prices = items.map((i) => i.price_month).sort((a, b) => a - b);
+  const lowP = prices[0]!;
+  const highP = prices[prices.length - 1]!;
+  if (lowP === highP) {
+    popularPriceLabel = formatPriceCard(lowP);
+  } else {
+    const lowStr = formatPriceCard(lowP).replace(/ triệu$/, '');
+    const highStr = formatPriceCard(highP);
+    popularPriceLabel = `${lowStr}–${highStr}`;
+  }
+}
+
+const noticeParts = [searchLabel];
+if (filters.priceBand) noticeParts.push(filters.priceBand.label);
+const mobileNoticeSubtitle = noticeParts.join(' · ');
+
+const collectionCardSizes =
+  '(max-width: 639px) calc(100vw - 32px), (max-width: 1023px) 50vw, calc((100vw - 648px) / 2)';
+const isSchoolNavActive = isSchoolPage || Astro.url.pathname.startsWith('/phong-tro/gan-');
+
+const preloadCoverImg = items[0]?.cover_key
+  ? buildMediaImgProps({
+      r2KeyBase: items[0].cover_key,
+      width: items[0].cover_width ?? 800,
+      height: items[0].cover_height ?? 600,
+      priority: true,
+      sizes: collectionCardSizes,
+    })
+  : null;
+const preloadImage = preloadCoverImg?.src ?? null;
+const preloadImageSrcset = preloadCoverImg?.srcset ?? null;
+const preloadImageSizes = preloadCoverImg?.sizes ?? null;
+
+// Histogram bar heights (10 buckets, matching 02b-district-filters-mobile)
+const histHeights = [10, 18, 30, 44, 52, 40, 28, 20, 12, 8];
+const priceFromDisplay = filters.priceBand?.price_min
+  ? `${filters.priceBand.price_min.toLocaleString('vi-VN')}đ`
+  : '3.000.000đ';
+const priceToDisplay = filters.priceBand?.price_max
+  ? `${filters.priceBand.price_max.toLocaleString('vi-VN')}đ`
+  : '5.000.000đ';
+const collectionOgImage = ogImage ?? (items[0]?.cover_key ? buildOgImageUrl(items[0].cover_key) : null);
+const collectionJsonLd = [
+  buildBreadcrumbJsonLd([
+    { name: 'Trang chủ', url: '/' },
+    { name: 'Phòng trọ TP.HCM', url: '/phong-tro' },
+    { name: breadcrumbLabel, url: cleanPath },
+  ]),
+  ...(items.length > 0
+    ? [
+        buildCollectionItemListJsonLd(
+          items.map((item) => ({
+            name: item.title,
+            url: `/phong/${item.slug}-${item.public_id}`,
+          }))
+        ),
+      ]
+    : []),
+  ...(priceInsights ? [buildDatasetJsonLd(priceInsights, canonicalUrl)] : []),
+  ...(faqs.length > 0 ? [buildFaqPageJsonLd(faqs)] : []),
+].filter((x): x is Record<string, unknown> => x !== null);
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  canonicalUrl={canonicalUrl}
+  robots={robots}
+  hasTabBar={true}
+  preloadImage={preloadImage}
+  preloadImageSrcset={preloadImageSrcset}
+  preloadImageSizes={preloadImageSizes}
+  ogImage={collectionOgImage}
+  jsonLd={collectionJsonLd}
+>
+  <TopBar />
+
+  <DesktopHeader active={isSchoolNavActive ? 'schools' : 'areas'} />
+
+  {/* Mobile sticky filter bar (hidden on desktop >= 1024px) */}
+  <div class="m-filterbar">
+    <div class="row" style="gap: 8px">
+      <button
+        type="button"
+        class="input m-search-pill"
+        aria-label={`Tìm kiếm khu vực ${searchLabel}`}
+        data-filter-open
+      >
+        <Icon name="search" size="sm" />
+        <span style="font-size: 15px">{searchLabel}</span>
+      </button>
+      <button
+        type="button"
+        class="chip"
+        style="gap: 6px"
+        aria-haspopup="dialog"
+        aria-controls="collection-filter-sheet"
+        data-filter-open
+      >
+        <Icon name="sliders-horizontal" size="sm" />
+        Lọc
+        {
+          activeFilterCount > 0 && (
+            <span class="filter-count-badge">{activeFilterCount}</span>
+          )
+        }
+      </button>
+    </div>
+    <div class="chips scroll" style="margin-top: 8px">
+      <button type="button" class:list={['chip', { on: Boolean(filters.wardSlug) }]} data-filter-open>
+        {filters.wardName ? filters.wardName : 'Phường'}
+        <Icon name="chevron-down" size="sm" />
+      </button>
+      {
+        filters.priceBand ? (
+          <a href={clearPriceHref} class="chip on" rel="nofollow">
+            {filters.priceBand.chipLabel}
+            <Icon name="x" size="sm" />
+          </a>
+        ) : (
+          <button type="button" class="chip" data-filter-open>
+            Giá thuê
+            <Icon name="chevron-down" size="sm" />
+          </button>
+        )
+      }
+      <button type="button" class:list={['chip', { on: Boolean(filters.areaM2) }]} data-filter-open>
+        Diện tích
+        <Icon name="chevron-down" size="sm" />
+      </button>
+      <button type="button" class:list={['chip', { on: Boolean(filters.furniture) }]} data-filter-open>
+        Nội thất
+        <Icon name="chevron-down" size="sm" />
+      </button>
+    </div>
+  </div>
+
+  {/* Shared responsive Title Band (strictly ONE H1 in DOM) */}
+  <div class="col-title-band">
+    <div class="col-title-inner">
+      <nav class="t-foot subtle" aria-label="Breadcrumb">
+        <a href="/" class="bc-link">TP.HCM</a>
+        <span style="margin: 0 4px">›</span>
+        <span>{breadcrumbLabel}</span>
+      </nav>
+      <div class="col-title-row">
+        <h1 class="t-title1 col-h1">
+          {h1}
+          <span class="d-h1-count muted"> · {totalCount} phòng khớp bộ lọc</span>
+        </h1>
+        <div class="seg d-view-seg" role="group" aria-label="Chế độ xem">
+          <button type="button" class:list={[{ on: initialViewList }]} data-view-mode="list">
+            Danh sách
+          </button>
+          <button type="button" class:list={[{ on: !initialViewList }]} data-view-mode="split">
+            Kèm bản đồ
+          </button>
+        </div>
+      </div>
+      <p class="t-foot muted m-count-line">
+        <b class="num" style="color: var(--ink)">{totalCount}</b> phòng khớp bộ lọc · cập nhật hôm nay
+      </p>
+      {
+        answerCopy && (
+          <p class="col-answer-copy" data-testid="answer-first-copy">
+            {answerCopy}
+          </p>
+        )
+      }
+
+      {/* Desktop filter chips + sort row */}
+      <div class="d-filter-row row">
+        <button type="button" class:list={['chip', { on: Boolean(filters.wardSlug) }]} data-filter-open>
+          {filters.wardName ? `Phường: ${filters.wardName}` : 'Phường'}
+          <Icon name="chevron-down" size="sm" />
+        </button>
+        {
+          filters.priceBand ? (
+            <a href={clearPriceHref} class="chip on" rel="nofollow">
+              {filters.priceBand.chipLabel}
+              <Icon name="x" size="sm" />
+            </a>
+          ) : (
+            <button type="button" class="chip" data-filter-open>
+              Giá thuê
+              <Icon name="chevron-down" size="sm" />
+            </button>
+          )
+        }
+        <button type="button" class:list={['chip', { on: Boolean(filters.areaM2) }]} data-filter-open>
+          Diện tích
+          <Icon name="chevron-down" size="sm" />
+        </button>
+        <button type="button" class:list={['chip', { on: Boolean(filters.furniture) }]} data-filter-open>
+          Nội thất
+          <Icon name="chevron-down" size="sm" />
+        </button>
+        <a href="/gan-truong" class="chip" rel={nofollowRel}>
+          Gần trường
+          <Icon name="chevron-down" size="sm" />
+        </a>
+        <button type="button" class="chip" data-filter-open>
+          <Icon name="sliders-horizontal" size="sm" />
+          Thêm bộ lọc
+        </button>
+        <button
+          type="button"
+          class="row t-foot muted d-sort-btn"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          aria-controls="collection-sort-sheet"
+          data-sort-open
+        >
+          Sắp xếp: <b style="color: var(--ink)">{sortLabels[filters.sort]}</b>
+          <Icon name="chevron-down" size="sm" />
+        </button>
+      </div>
+    </div>
+  </div>
+
+  {/* Mobile popular price + sort row */}
+  <div class="m-price-sort row between">
+    <span class="t-foot muted">
+      Giá phổ biến <b class="num" style="color: var(--ink)">{popularPriceLabel}</b>
+    </span>
+    <button
+      type="button"
+      class="chip m-sort-btn"
+      aria-haspopup="dialog"
+      aria-expanded="false"
+      aria-controls="collection-sort-sheet"
+      data-sort-open
+    >
+      <Icon name="arrow-up-down" size="sm" />
+      {sortLabels[filters.sort]}
+    </button>
+  </div>
+
+  {/* Main content: Mobile stack / Desktop 1fr + 560px split */}
+  <main class:list={['col-split', { 'list-only': initialViewList }]} data-split-root>
+    <div class="col-list-pane">
+      {
+        items.length > 0 ? (
+          <>
+            <div class="col-cards">
+              {items.map((listing, idx) => (
+                <>
+                  <ListingCard
+                    listing={listing}
+                    priority={idx === 0}
+                    sizes={collectionCardSizes}
+                  />
+                  {idx === 1 && (
+                    <div class="notice notice-info m-mid-notice">
+                      <Icon name="bell" />
+                      <div style="flex: 1">
+                        <b>Báo khi có phòng mới</b>
+                        <div class="t-foot" style="color: var(--brand-600)">
+                          {mobileNoticeSubtitle}
+                        </div>
+                      </div>
+                      <button type="button" class="btn btn-primary btn-sm">
+                        Bật
+                      </button>
+                    </div>
+                  )}
+                </>
+              ))}
+            </div>
+
+            <div class="notice notice-info d-mid-notice">
+              <Icon name="bell" />
+              <div style="flex: 1">
+                <b>Báo khi có phòng mới khớp bộ lọc này</b>{' '}
+                <span style="color: var(--brand-600)">· qua Zalo, tối đa 1 tin mỗi ngày</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm">
+                Bật thông báo
+              </button>
+            </div>
+          </>
+        ) : (
+          <section class="empty-state" aria-label="Không có phòng phù hợp">
+            <div class="empty-icon">
+              <Icon name="search" />
+            </div>
+            <h2 class="t-title2">
+              {hasActiveQueryFilters ? 'Chưa có phòng phù hợp' : 'Khu vực này chưa có phòng đăng'}
+            </h2>
+            <p class="t-callout muted empty-desc">
+              {hasActiveQueryFilters
+                ? 'Thử xóa bớt bộ lọc giá, diện tích hoặc nhắn Zalo/gọi 0976 701 703 để được tìm phòng phù hợp.'
+                : 'Khu vực này chưa có phòng đăng — nhắn Zalo hoặc gọi 0976 701 703 để được tìm phòng phù hợp.'}
+            </p>
+            <div class="empty-actions">
+              {hasActiveQueryFilters && (
+                <a href={cleanPath} class="btn btn-primary">
+                  Xóa bộ lọc
+                </a>
+              )}
+              <a href="tel:0976701703" class="btn btn-primary">
+                <Icon name="phone" size="sm" />
+                Gọi 0976 701 703
+              </a>
+              <a
+                href="https://zalo.me/0976701703"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-outline"
+              >
+                <Icon name="message-circle" size="sm" />
+                Nhắn Zalo
+              </a>
+              <a href="/phong-tro" class="btn btn-outline" rel={nofollowRel}>
+                Xem tất cả khu vực
+              </a>
+            </div>
+            {nearbyAreas.length > 0 && (
+              <div class="empty-nearby">
+                <p class="t-foot subtle">Khu vực có phòng đang mở</p>
+                <div class="row empty-nearby-chips">
+                  {nearbyAreas.slice(0, 6).map((area) => (
+                    <a
+                      href={areaCollectionHref(area.slug)}
+                      class="chip"
+                      rel={nofollowRel}
+                    >
+                      {area.name}
+                      <span class="count num">{area.count}</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        )
+      }
+
+      {/* Wards section + SEO intro */}
+      <section class="col-wards-section">
+        {
+          wards.length > 0 && (
+            <>
+              <h2 class="t-title2">{wardsHeading ?? `Phòng trọ ${searchLabel} theo phường`}</h2>
+              <p class="t-foot subtle m-wards-sub">Tên phường mới từ 01/07/2025</p>
+
+              {/* Mobile grouped list */}
+              <div class="group m-wards-list">
+                {wards.map((ward) => (
+                  <a
+                    class="li"
+                    href={`/phong-tro/phuong-${ward.slug}`}
+                    rel={nofollowRel}
+                  >
+                    <span class="grow t-callout">{ward.name}</span>
+                    <span class="t-foot subtle num">{ward.count} phòng</span>
+                    <Icon name="chevron-right" size="sm" />
+                  </a>
+                ))}
+              </div>
+
+              {/* Desktop ward chips */}
+              <div class="row d-wards-chips">
+                {wards.map((ward) => (
+                  <a
+                    class="chip"
+                    href={`/phong-tro/phuong-${ward.slug}`}
+                    rel={nofollowRel}
+                  >
+                    {ward.name} <span class="count num">{ward.count}</span>
+                  </a>
+                ))}
+              </div>
+            </>
+          )
+        }
+        <p class="col-seo-intro muted">{seoIntro}</p>
+        {
+          priceInsights && (
+            <div class="col-insights-card" data-testid="price-insights-block">
+              <div class="col-insights-head">
+                <h2 class="t-title2">Giá thuê thực tế ở {priceInsights.areaName}</h2>
+                {priceInsights.latestUpdatedLabel && (
+                  <span class="t-foot muted">Cập nhật ngày {priceInsights.latestUpdatedLabel}</span>
+                )}
+              </div>
+              {!priceInsights.hasEnoughData ? (
+                <p class="t-callout muted" data-testid="price-insights-insufficient">
+                  Chưa đủ dữ liệu (cần ít nhất 3 tin đang hiển thị).
+                </p>
+              ) : (
+                <div class="col-insights-grid">
+                  <div class="col-insight-item">
+                    <span class="t-foot muted">Khoảng giá thuê ({priceInsights.count} tin)</span>
+                    <strong class="num">
+                      {formatPriceCard(priceInsights.minPrice!)} – {formatPriceCard(priceInsights.maxPrice!)}
+                    </strong>
+                    <span class="t-foot muted">Phổ biến: {formatPriceCard(priceInsights.medianPrice!)}/tháng</span>
+                  </div>
+                  {(priceInsights.elecMedianPerKwh !== null || (priceInsights.elecStateOrIncludedShare ?? 0) > 0) && (
+                    <div class="col-insight-item">
+                      <span class="t-foot muted">Tiền điện</span>
+                      <strong class="num">
+                        {priceInsights.elecMedianPerKwh !== null
+                          ? `${priceInsights.elecMedianPerKwh.toLocaleString('vi-VN')}đ/kWh`
+                          : 'Giá nhà nước / bao gồm'}
+                      </strong>
+                      {priceInsights.elecStateOrIncludedCount > 0 && (
+                        <span class="t-foot muted">
+                          {priceInsights.elecStateOrIncludedCount} tin giá nhà nước / bao gồm
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {(priceInsights.waterMedianPerPerson !== null || priceInsights.waterMedianPerM3 !== null) && (
+                    <div class="col-insight-item">
+                      <span class="t-foot muted">Tiền nước</span>
+                      <strong class="num">
+                        {priceInsights.waterMedianPerPerson !== null
+                          ? `${priceInsights.waterMedianPerPerson.toLocaleString('vi-VN')}đ/người`
+                          : `${priceInsights.waterMedianPerM3!.toLocaleString('vi-VN')}đ/m³`}
+                      </strong>
+                      {priceInsights.waterMedianPerPerson !== null && priceInsights.waterMedianPerM3 !== null && (
+                        <span class="t-foot muted">
+                          Theo khối: {priceInsights.waterMedianPerM3.toLocaleString('vi-VN')}đ/m³
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {priceInsights.parkingMedian !== null && (
+                    <div class="col-insight-item">
+                      <span class="t-foot muted">Gửi xe</span>
+                      <strong class="num">
+                        {priceInsights.parkingMedian === 0
+                          ? 'Miễn phí'
+                          : `${priceInsights.parkingMedian.toLocaleString('vi-VN')}đ/tháng`}
+                      </strong>
+                      {priceInsights.parkingFreeCount > 0 && (
+                        <span class="t-foot muted">{priceInsights.parkingFreeCount} tin miễn phí</span>
+                      )}
+                    </div>
+                  )}
+                  {priceInsights.wifiMedian !== null && (
+                    <div class="col-insight-item">
+                      <span class="t-foot muted">Wifi</span>
+                      <strong class="num">
+                        {priceInsights.wifiMedian === 0
+                          ? 'Miễn phí'
+                          : `${priceInsights.wifiMedian.toLocaleString('vi-VN')}đ/tháng`}
+                      </strong>
+                      {priceInsights.wifiFreeCount > 0 && (
+                        <span class="t-foot muted">{priceInsights.wifiFreeCount} tin miễn phí</span>
+                      )}
+                    </div>
+                  )}
+                  {priceInsights.typicalDepositMonths !== null && (
+                    <div class="col-insight-item">
+                      <span class="t-foot muted">Đặt cọc phổ biến</span>
+                      <strong class="num">
+                        {priceInsights.typicalDepositMonths} tháng
+                      </strong>
+                      {priceInsights.furnishedShare !== null && (
+                        <span class="t-foot muted">
+                          {Math.round(priceInsights.furnishedShare * 100)}% có nội thất
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        }
+        {
+          hcmSummary && hcmSummary.length > 0 && (
+            <div class="col-hcm-summary" data-testid="hcm-price-summary">
+              <h2 class="t-title2">Bảng giá phòng trọ theo quận tại TP.HCM</h2>
+              <div class="col-summary-table-wrap">
+                <table class="col-summary-table">
+                  <thead>
+                    <tr>
+                      <th>Khu vực</th>
+                      <th>Số tin</th>
+                      <th>Giá thuê/tháng</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hcmSummary.map((row) => (
+                      <tr>
+                        <td>
+                          <a href={`/phong-tro/${row.areaSlug}`}>{row.areaName}</a>
+                        </td>
+                        <td class="num">{row.count}</td>
+                        <td class="num">
+                          {row.hasEnoughData && row.minPrice !== null && row.maxPrice !== null && row.medianPrice !== null
+                            ? `${formatPriceCard(row.minPrice)} – ${formatPriceCard(row.maxPrice)} (phổ biến ${formatPriceCard(row.medianPrice)})`
+                            : 'chưa đủ dữ liệu'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )
+        }
+        {
+          faqs.length > 0 && (
+            <div class="col-faq-section" data-testid="faq-section">
+              <h2 class="t-title2">Câu hỏi thường gặp</h2>
+              <div class="col-faq-list">
+                {faqs.map((faq) => (
+                  <details class="col-faq-item">
+                    <summary class="col-faq-q">{faq.question}</summary>
+                    <p class="col-faq-a t-callout muted">{faq.answer}</p>
+                  </details>
+                ))}
+              </div>
+            </div>
+          )
+        }
+        {
+          camNang && (
+            <a class="cn-backlink" href={camNang.href} data-testid="cn-backlink">
+              <span aria-hidden="true">📖</span> Đọc cẩm nang: {camNang.title}
+            </a>
+          )
+        }
+        <slot name="hub-content" />
+      </section>
+    </div>
+
+    {/* Desktop 560px Leaflet map pane (lazy-loaded when split is active) */}
+    <aside class="d-map-pane map" aria-label="Bản đồ khu vực">
+      <div class="d-map-canvas" data-desktop-map-canvas></div>
+      <div class="d-map-search-move-wrap">
+        <button
+          type="button"
+          class="btn btn-sm d-map-search-move"
+          data-map-search-move
+          aria-pressed="true"
+        >
+          <span class="check on" style="width: 18px; height: 18px; border-radius: 5px">
+            <Icon name="check" size="sm" />
+          </span>
+          Tìm khi di chuyển bản đồ
+        </button>
+      </div>
+      <div class="d-map-zoom">
+        <button type="button" class="iconbtn d-map-zoom-btn" aria-label="Phóng to" data-map-zoom-in>
+          <Icon name="plus" />
+        </button>
+        <button type="button" class="iconbtn d-map-zoom-btn" aria-label="Thu nhỏ" data-map-zoom-out>
+          <Icon name="minus" />
+        </button>
+      </div>
+    </aside>
+  </main>
+
+  <Footer />
+
+  {/* Mobile Map Overlay (matches 02c-district-map-mobile.png, hidden until FAB tapped) */}
+  <div class="m-map-overlay map" id="m-map-overlay" hidden data-mobile-map-overlay>
+    <div class="m-map-canvas" data-mobile-map-canvas></div>
+    <button
+      type="button"
+      class="iconbtn m-map-locate"
+      aria-label="Vị trí của tôi"
+      data-map-locate
+    >
+      <Icon name="locate" />
+    </button>
+    <div class="m-map-status" hidden data-map-status role="status" aria-live="polite"></div>
+    {
+      firstPin && (
+        <div class="m-map-card-wrap" data-mobile-map-card-wrap>
+          <a class="lcard m-map-card" href={firstPin.href} data-mobile-map-card>
+            <img
+              src={firstPin.cover_url ?? '/brand/logo-icon.svg'}
+              srcset={firstPin.cover_srcset ?? undefined}
+              sizes={firstPin.cover_srcset ? '96px' : undefined}
+              alt={firstPin.title}
+              class="m-map-card-img"
+              loading="lazy"
+              decoding="async"
+              data-map-card-img
+            />
+            <div class="m-map-card-body">
+              <div class="row" style="gap: 4px" data-map-card-badge>
+                {firstPin.is_managed ? (
+                  <span class="badge badge-managed">
+                    <img
+                      src="/brand/logo-icon.svg"
+                      alt=""
+                      class="badge-logo"
+                      width="14"
+                      height="14"
+                    />
+                    <span class="badge-label">Quản lý</span>
+                  </span>
+                ) : null}
+              </div>
+              <div class="pr m-map-card-price">
+                <b class="price num" style="font-size: 18px" data-map-card-price>
+                  {firstPin.price_full}
+                </b>
+                <span class="t-foot muted">/tháng</span>
+              </div>
+              <div class="t-foot m-map-card-title" data-map-card-title>
+                {firstPin.title}
+              </div>
+              <div class="t-foot subtle m-map-card-summary" data-map-card-summary>
+                {firstPin.summary_line}
+              </div>
+            </div>
+          </a>
+        </div>
+      )
+    }
+  </div>
+
+  {/* Mobile Map / List FAB */}
+  <div class="m-map-fab-wrap">
+    <button
+      type="button"
+      class="btn m-map-fab"
+      aria-label="Xem bản đồ"
+      aria-pressed="false"
+      data-mobile-map-toggle
+    >
+      <span class="m-fab-state-map">
+        <Icon name="map" size="sm" />
+        Bản đồ
+      </span>
+      <span class="m-fab-state-list" hidden>
+        <Icon name="list" size="sm" />
+        Danh sách
+      </span>
+    </button>
+  </div>
+
+  <script type="application/json" id="collection-map-data" set:html={mapPayloadJson} />
+
+  <TabBar active="search" />
+
+  {/* Filter Sheet (matches 02b-district-filters-mobile.png) */}
+  <div class="sheet-backdrop" id="collection-sort-root" hidden data-sort-root>
+    <div
+      class="sheet sort-sheet"
+      id="collection-sort-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sort-sheet-title"
+      tabindex="-1"
+    >
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <h2 id="sort-sheet-title">Sắp xếp theo</h2>
+        <button
+          type="button"
+          class="iconbtn"
+          aria-label="Đóng hộp thoại sắp xếp"
+          data-sort-close
+        >
+          <Icon name="x" />
+        </button>
+      </div>
+      <div class="sort-options" role="listbox" aria-label="Tùy chọn sắp xếp">
+        {
+          sortOptions.map((opt) => (
+            <a
+              href={opt.href}
+              class:list={['sort-option', { on: opt.active }]}
+              role="option"
+              aria-selected={opt.active ? 'true' : 'false'}
+              rel="nofollow"
+              data-sort-value={opt.value}
+            >
+              <span>{opt.label}</span>
+              {opt.active && <Icon name="check" size="sm" />}
+            </a>
+          ))
+        }
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const sortRoot = document.getElementById('collection-sort-root');
+    const sortSheet = document.getElementById('collection-sort-sheet');
+    if (sortRoot && sortSheet) {
+      const sortOpeners = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-sort-open]'));
+      const sortClosers = Array.from(sortRoot.querySelectorAll<HTMLElement>('[data-sort-close]'));
+      let lastSortOpener: HTMLButtonElement | null = null;
+
+      function openSort(opener: HTMLButtonElement) {
+        lastSortOpener = opener;
+        sortRoot!.hidden = false;
+        sortRoot!.classList.add('open');
+        sortOpeners.forEach((b) => b.setAttribute('aria-expanded', 'true'));
+        document.body.style.overflow = 'hidden';
+        const activeOpt = sortSheet!.querySelector<HTMLElement>('.sort-option.on') ?? sortSheet!;
+        activeOpt.focus();
+      }
+
+      function closeSort() {
+        sortRoot!.classList.remove('open');
+        sortRoot!.hidden = true;
+        sortOpeners.forEach((b) => b.setAttribute('aria-expanded', 'false'));
+        document.body.style.overflow = '';
+        lastSortOpener?.focus();
+      }
+
+      sortOpeners.forEach((btn) => {
+        btn.addEventListener('click', () => openSort(btn));
+      });
+      sortClosers.forEach((el) => {
+        el.addEventListener('click', closeSort);
+      });
+      sortRoot.addEventListener('click', (e) => {
+        if (e.target === sortRoot) closeSort();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (sortRoot.hidden) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSort();
+        }
+      });
+    }
+  </script>
+
+  <div class="filter-sheet-root" id="collection-filter-root" hidden data-filter-root>
+    <div class="scrim filter-scrim" data-filter-scrim></div>
+    <form
+      id="collection-filter-sheet"
+      class="sheet filter-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="filter-sheet-title"
+      method="get"
+      action={cleanPath}
+      tabindex="-1"
+    >
+      <div class="grab" aria-hidden="true"></div>
+      <div class="sh-head">
+        <button type="button" class="iconbtn" aria-label="Đóng" data-filter-close>
+          <Icon name="x" />
+        </button>
+        <h2 id="filter-sheet-title">Bộ lọc</h2>
+        <a
+          href={cleanPath}
+          class="btn btn-ghost btn-sm"
+          style="padding: 0 4px; width: auto; justify-self: end"
+        >
+          Xóa
+        </a>
+      </div>
+
+      <div class="sh-body" style="padding-top: 0">
+        {/* Price range + histogram */}
+        <div class="filter-section">
+          <div class="t-headline" style="margin-bottom: 12px">Giá thuê mỗi tháng</div>
+          <div class="filter-hist" aria-hidden="true">
+            {
+              histHeights.map((h, i) => (
+                <span
+                  style={`flex:1;height:${h}px;background:${i >= 3 && i <= 6 ? 'var(--brand)' : 'var(--line-2)'};border-radius:2px`}
+                />
+              ))
+            }
+          </div>
+          <div class="filter-range-track" aria-hidden="true">
+            <div class="filter-range-bg"></div>
+            <div class="filter-range-fill"></div>
+            <span class="filter-range-thumb" style="left: 30%"></span>
+            <span class="filter-range-thumb" style="left: 60%"></span>
+          </div>
+          <div class="row" style="gap: 8px; margin-top: 8px">
+            <div class="input" style="flex: 1; height: 44px">
+              <span class="t-foot subtle">Từ</span>
+              <b class="num">{priceFromDisplay}</b>
+            </div>
+            <div class="input" style="flex: 1; height: 44px">
+              <span class="t-foot subtle">Đến</span>
+              <b class="num">{priceToDisplay}</b>
+            </div>
+          </div>
+          <input type="hidden" name="gia" value={filters.gia ?? ''} data-gia-input />
+          <p class="help">Tính cả điện, nước, xe ước tính: tắt</p>
+        </div>
+
+        {/* Wards */}
+        {
+          wards.length > 0 && (
+            <div class="filter-section">
+              <div class="t-headline" style="margin-bottom: 12px">Phường</div>
+              <div class="chips" style="flex-wrap: wrap">
+                {wards.map((ward) => (
+                  <button
+                    type="button"
+                    class:list={['chip', { on: filters.wardSlug === ward.slug }]}
+                    data-ward-option={ward.slug}
+                  >
+                    {ward.name.replace(/^Phường\s+/i, '')}
+                  </button>
+                ))}
+              </div>
+              <input type="hidden" name="ward" value={filters.wardSlug ?? ''} data-ward-input />
+            </div>
+          )
+        }
+
+        {/* Area m2 */}
+        <div class="filter-section">
+          <div class="t-headline" style="margin-bottom: 12px">Diện tích</div>
+          <div class="seg">
+            <button
+              type="button"
+              class:list={[{ on: filters.areaM2 === 'duoi-15' }]}
+              data-area-option="duoi-15"
+            >
+              Dưới 15 m²
+            </button>
+            <button
+              type="button"
+              class:list={[{ on: filters.areaM2 === '15-25' }]}
+              data-area-option="15-25"
+            >
+              15–25 m²
+            </button>
+            <button
+              type="button"
+              class:list={[{ on: filters.areaM2 === 'tren-25' }]}
+              data-area-option="tren-25"
+            >
+              Trên 25 m²
+            </button>
+          </div>
+          <input type="hidden" name="dien-tich" value={filters.areaM2 ?? ''} data-area-input />
+        </div>
+
+        {/* Furniture */}
+        <div class="filter-section">
+          <div class="t-headline" style="margin-bottom: 12px">Nội thất</div>
+          <div class="seg">
+            <button
+              type="button"
+              class:list={[{ on: filters.furniture === 'none' }]}
+              data-furniture-option="none"
+            >
+              Trống
+            </button>
+            <button
+              type="button"
+              class:list={[{ on: filters.furniture === 'basic' }]}
+              data-furniture-option="basic"
+            >
+              Cơ bản
+            </button>
+            <button
+              type="button"
+              class:list={[{ on: filters.furniture === 'full' }]}
+              data-furniture-option="full"
+            >
+              Đầy đủ
+            </button>
+          </div>
+          <input
+            type="hidden"
+            name="furniture"
+            value={filters.furniture ?? ''}
+            data-furniture-input
+          />
+        </div>
+      </div>
+
+      <div class="sh-foot" style="margin-top: auto">
+        <input
+          type="hidden"
+          name="sap_xep"
+          value={filters.sort !== (isSchoolPage ? 'gan-truong' : 'moi') ? filters.sort : ''}
+        />
+        <button type="submit" class="btn btn-primary btn-block" data-filter-submit-btn>
+          Xem {totalCount} phòng
+        </button>
+      </div>
+    </form>
+  </div>
+</BaseLayout>
+
+<script>
+  import type { MapListingPin, MapSchoolPin, MountedMapHandle } from '@/lib/collection-map';
+
+  interface MapPayload {
+    listings: MapListingPin[];
+    schools: MapSchoolPin[];
+    apiContext: {
+      area?: string;
+      ward?: string;
+      school?: string;
+      type?: string;
+      lockedPriceMin?: number;
+      lockedPriceMax?: number;
+    };
+    initialViewList: boolean;
+  }
+
+  const payloadEl = document.getElementById('collection-map-data');
+  const mapPayload: MapPayload = payloadEl?.textContent
+    ? (JSON.parse(payloadEl.textContent) as MapPayload)
+    : { listings: [], schools: [], apiContext: {}, initialViewList: false };
+
+  // ── 1. Filter Sheet + Live Count ─────────────────────────────────────────────
+  const root = document.querySelector<HTMLElement>('[data-filter-root]');
+  const sheet = document.getElementById('collection-filter-sheet') as HTMLFormElement | null;
+  const scrim = document.querySelector<HTMLElement>('[data-filter-scrim]');
+  const openBtns = document.querySelectorAll<HTMLElement>('[data-filter-open]');
+  const closeBtn = document.querySelector<HTMLButtonElement>('[data-filter-close]');
+  const submitBtn = sheet?.querySelector<HTMLButtonElement>('[data-filter-submit-btn]') ?? null;
+  let lastTrigger: HTMLElement | null = null;
+  let countController: AbortController | null = null;
+
+  const refreshLiveCount = async () => {
+    if (!sheet || !submitBtn) return;
+    countController?.abort();
+    countController = new AbortController();
+
+    const params = new URLSearchParams();
+    params.set('limit', '1');
+    const ctx = mapPayload.apiContext;
+    if (ctx.area) params.set('area', ctx.area);
+    if (ctx.ward) params.set('ward', ctx.ward);
+    if (ctx.school) params.set('school', ctx.school);
+    if (ctx.type) params.set('type', ctx.type);
+    if (ctx.lockedPriceMin !== undefined) params.set('price_min', String(ctx.lockedPriceMin));
+    if (ctx.lockedPriceMax !== undefined) params.set('price_max', String(ctx.lockedPriceMax));
+
+    const verifiedVal = sheet.querySelector<HTMLInputElement>('[data-verified-input]')?.value;
+    if (verifiedVal === '1') params.set('verified', '1');
+
+    const giaVal = sheet.querySelector<HTMLInputElement>('[data-gia-input]')?.value;
+    if (giaVal && ctx.lockedPriceMin === undefined && ctx.lockedPriceMax === undefined) {
+      params.set('gia', giaVal);
+    }
+
+    const wardVal = sheet.querySelector<HTMLInputElement>('[data-ward-input]')?.value;
+    if (wardVal) params.set('ward', wardVal);
+
+    const areaVal = sheet.querySelector<HTMLInputElement>('[data-area-input]')?.value;
+    if (areaVal === 'duoi-15') {
+      params.set('area_m2_max', '15');
+    } else if (areaVal === '15-25') {
+      params.set('area_m2_min', '15');
+      params.set('area_m2_max', '25');
+    } else if (areaVal === 'tren-25') {
+      params.set('area_m2_min', '25');
+    }
+
+    const furnVal = sheet.querySelector<HTMLInputElement>('[data-furniture-input]')?.value;
+    if (furnVal) params.set('furniture', furnVal);
+
+    try {
+      const res = await fetch(`/api/v1/listings?${params.toString()}`, {
+        signal: countController.signal,
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { total?: number; items?: unknown[] };
+      const total = typeof data.total === 'number' ? data.total : (data.items?.length ?? 0);
+      submitBtn.textContent = `Xem ${total} phòng`;
+    } catch {
+      // Ignore abort or network error
+    }
+  };
+
+  if (root && sheet) {
+    const getFocusable = () =>
+      Array.from(
+        sheet.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+
+    const openSheet = (trigger?: HTMLElement) => {
+      lastTrigger = trigger ?? (document.activeElement as HTMLElement | null);
+      root.hidden = false;
+      requestAnimationFrame(() => root.classList.add('is-open'));
+      document.body.style.overflow = 'hidden';
+      const focusable = getFocusable();
+      (focusable[0] ?? sheet).focus();
+    };
+
+    const closeSheet = () => {
+      root.classList.remove('is-open');
+      if (!document.body.classList.contains('m-map-open')) {
+        document.body.style.overflow = '';
+      }
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.setTimeout(() => {
+        root.hidden = true;
+        lastTrigger?.focus();
+      }, reduced ? 0 : 220);
+    };
+
+    openBtns.forEach((btn) => btn.addEventListener('click', () => openSheet(btn)));
+    closeBtn?.addEventListener('click', closeSheet);
+    scrim?.addEventListener('click', closeSheet);
+
+    document.addEventListener('keydown', (e) => {
+      if (root.hidden) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSheet();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusable = getFocusable();
+        if (focusable.length === 0) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    });
+
+    // Verified switch
+    const verifiedSwitch = sheet.querySelector<HTMLButtonElement>('[data-verified-switch]');
+    const verifiedInput = sheet.querySelector<HTMLInputElement>('[data-verified-input]');
+    verifiedSwitch?.addEventListener('click', () => {
+      const next = !verifiedSwitch.classList.contains('on');
+      verifiedSwitch.classList.toggle('on', next);
+      verifiedSwitch.setAttribute('aria-checked', String(next));
+      if (verifiedInput) verifiedInput.value = next ? '1' : '';
+      void refreshLiveCount();
+    });
+
+    // Helper for single-select toggle buttons
+    const wireToggleGroup = (attr: string, inputSel: string) => {
+      const btns = sheet.querySelectorAll<HTMLButtonElement>(`[${attr}]`);
+      const input = sheet.querySelector<HTMLInputElement>(inputSel);
+      btns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = btn.getAttribute(attr) ?? '';
+          const wasOn = btn.classList.contains('on');
+          btns.forEach((b) => b.classList.remove('on'));
+          if (!wasOn) {
+            btn.classList.add('on');
+            if (input) input.value = val;
+          } else if (input) {
+            input.value = '';
+          }
+          void refreshLiveCount();
+        });
+      });
+    };
+
+    wireToggleGroup('data-gia-option', '[data-gia-input]');
+    wireToggleGroup('data-ward-option', '[data-ward-input]');
+    wireToggleGroup('data-area-option', '[data-area-input]');
+    wireToggleGroup('data-furniture-option', '[data-furniture-input]');
+
+    // Clean empty inputs on submit
+    sheet.addEventListener('submit', () => {
+      sheet.querySelectorAll<HTMLInputElement>('input[type="hidden"]').forEach((inp) => {
+        if (!inp.value) inp.disabled = true;
+      });
+    });
+  }
+
+  // ── 2. Lazy-loaded Leaflet Map (Desktop Split + Mobile Overlay) ──────────────
+  let desktopMap: MountedMapHandle | null = null;
+  let mobileMap: MountedMapHandle | null = null;
+  let searchOnMove = true;
+
+  const desktopCanvas = document.querySelector<HTMLElement>('[data-desktop-map-canvas]');
+  const mobileOverlay = document.querySelector<HTMLElement>('[data-mobile-map-overlay]');
+  const mobileCanvas = document.querySelector<HTMLElement>('[data-mobile-map-canvas]');
+  const mobileFab = document.querySelector<HTMLButtonElement>('[data-mobile-map-toggle]');
+  const splitRoot = document.querySelector<HTMLElement>('[data-split-root]');
+  const viewBtns = document.querySelectorAll<HTMLButtonElement>('[data-view-mode]');
+
+  const updateMobileCard = (item: MapListingPin) => {
+    const card = document.querySelector<HTMLAnchorElement>('[data-mobile-map-card]');
+    if (!card) return;
+    card.href = item.href;
+    const img = card.querySelector<HTMLImageElement>('[data-map-card-img]');
+    if (img) {
+      img.src = item.cover_url ?? '/brand/logo-icon.svg';
+      img.alt = item.title;
+    }
+    const price = card.querySelector<HTMLElement>('[data-map-card-price]');
+    if (price) price.textContent = item.price_full;
+    const title = card.querySelector<HTMLElement>('[data-map-card-title]');
+    if (title) title.textContent = item.title;
+    const summary = card.querySelector<HTMLElement>('[data-map-card-summary]');
+    if (summary) summary.textContent = item.summary_line;
+    const badgeWrap = card.querySelector<HTMLElement>('[data-map-card-badge]');
+    if (badgeWrap) {
+      if (item.is_managed) {
+        badgeWrap.innerHTML =
+          '<span class="badge badge-managed"><img src="/brand/logo-icon.svg" alt="" class="badge-logo" width="14" height="14"><span class="badge-label">Quản lý</span></span>';
+      } else {
+        badgeWrap.innerHTML = '';
+      }
+    }
+  };
+
+  const mountDesktopMap = async () => {
+    if (!desktopCanvas || desktopMap) return;
+    if (!window.matchMedia('(min-width: 1024px)').matches) return;
+    if (splitRoot?.classList.contains('list-only')) return;
+
+    const { mountCollectionMap } = await import('@/lib/collection-map');
+    if (desktopMap || splitRoot?.classList.contains('list-only')) return;
+
+    desktopMap = mountCollectionMap({
+      container: desktopCanvas,
+      listings: mapPayload.listings,
+      schools: mapPayload.schools,
+      onMoveEnd: () => {
+        if (!searchOnMove) return;
+        // Current result set is already pinned; refetch hook ready
+      },
+    });
+  };
+
+  const destroyDesktopMap = () => {
+    if (desktopMap) {
+      desktopMap.destroy();
+      desktopMap = null;
+    }
+  };
+
+  const openMobileMap = async () => {
+    if (!mobileOverlay || !mobileCanvas || !mobileFab) return;
+    mobileOverlay.hidden = false;
+    document.body.classList.add('m-map-open');
+    document.body.style.overflow = 'hidden';
+    mobileFab.setAttribute('aria-pressed', 'true');
+    mobileFab.setAttribute('aria-label', 'Xem danh sách');
+    const mapLabel = mobileFab.querySelector<HTMLElement>('.m-fab-state-map');
+    const listLabel = mobileFab.querySelector<HTMLElement>('.m-fab-state-list');
+    if (mapLabel) mapLabel.hidden = true;
+    if (listLabel) listLabel.hidden = false;
+
+    if (!mobileMap) {
+      const { mountCollectionMap } = await import('@/lib/collection-map');
+      if (mobileOverlay.hidden) return;
+      mobileMap = mountCollectionMap({
+        container: mobileCanvas,
+        listings: mapPayload.listings,
+        schools: mapPayload.schools,
+        onSelectListing: updateMobileCard,
+      });
+    } else {
+      mobileMap.invalidateSize();
+    }
+  };
+
+  const closeMobileMap = () => {
+    if (!mobileOverlay || !mobileFab) return;
+    mobileOverlay.hidden = true;
+    document.body.classList.remove('m-map-open');
+    document.body.style.overflow = '';
+    mobileFab.setAttribute('aria-pressed', 'false');
+    mobileFab.setAttribute('aria-label', 'Xem bản đồ');
+    const mapLabel = mobileFab.querySelector<HTMLElement>('.m-fab-state-map');
+    const listLabel = mobileFab.querySelector<HTMLElement>('.m-fab-state-list');
+    if (mapLabel) mapLabel.hidden = false;
+    if (listLabel) listLabel.hidden = true;
+
+    if (mobileMap) {
+      mobileMap.destroy();
+      mobileMap = null;
+    }
+  };
+
+  mobileFab?.addEventListener('click', () => {
+    if (mobileOverlay?.hidden) {
+      void openMobileMap();
+    } else {
+      closeMobileMap();
+    }
+  });
+
+  // Mobile locate button
+  const locateBtn = document.querySelector<HTMLButtonElement>('[data-map-locate]');
+  const statusEl = document.querySelector<HTMLElement>('[data-map-status]');
+  locateBtn?.addEventListener('click', () => {
+    mobileMap?.locateUser((msg) => {
+      if (!statusEl) return;
+      if (msg) {
+        statusEl.textContent = msg;
+        statusEl.hidden = false;
+        window.setTimeout(() => {
+          statusEl.hidden = true;
+        }, 3500);
+      } else {
+        statusEl.hidden = true;
+      }
+    });
+  });
+
+  // Desktop zoom + search-on-move controls
+  document.querySelector<HTMLButtonElement>('[data-map-zoom-in]')?.addEventListener('click', () => {
+    desktopMap?.zoomIn();
+  });
+  document.querySelector<HTMLButtonElement>('[data-map-zoom-out]')?.addEventListener('click', () => {
+    desktopMap?.zoomOut();
+  });
+  const searchMoveBtn = document.querySelector<HTMLButtonElement>('[data-map-search-move]');
+  searchMoveBtn?.addEventListener('click', () => {
+    searchOnMove = !searchOnMove;
+    searchMoveBtn.setAttribute('aria-pressed', String(searchOnMove));
+    searchMoveBtn.querySelector('.check')?.classList.toggle('on', searchOnMove);
+  });
+
+  // Desktop list/split toggle
+  viewBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      viewBtns.forEach((b) => b.classList.remove('on'));
+      btn.classList.add('on');
+      const isList = btn.dataset.viewMode === 'list';
+      splitRoot?.classList.toggle('list-only', isList);
+      if (isList) {
+        destroyDesktopMap();
+      } else {
+        void mountDesktopMap();
+      }
+    });
+  });
+
+  // Mount desktop map automatically ONLY on desktop >= 1024px when split is active
+  if (!mapPayload.initialViewList && window.matchMedia('(min-width: 1024px)').matches) {
+    void mountDesktopMap();
+  }
+</script>
+
+<style>
+  .m-filterbar {
+    position: sticky;
+    top: 56px;
+    z-index: 15;
+    background: rgba(244, 246, 246, 0.96);
+    backdrop-filter: blur(12px);
+    padding: 8px 16px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .m-search-pill {
+    flex: 1;
+    height: 44px;
+    border-radius: var(--r-full);
+    justify-content: flex-start;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .filter-count-badge {
+    background: var(--brand);
+    color: #fff;
+    border-radius: 999px;
+    font-size: 12px;
+    min-width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    padding: 0 6px;
+  }
+  .col-title-band {
+    padding: 16px 16px 4px;
+  }
+  .bc-link {
+    color: inherit;
+    text-decoration: none;
+  }
+  .bc-link:hover {
+    text-decoration: underline;
+  }
+  .col-title-row {
+    margin-top: 4px;
+  }
+  .d-h1-count,
+  .d-view-seg,
+  .d-filter-row,
+  .d-mid-notice,
+  .d-wards-chips,
+  .d-map-pane {
+    display: none;
+  }
+  .m-count-line {
+    margin-top: 2px;
+  }
+  .m-price-sort {
+    padding: 8px 16px 0;
+  }
+  .m-sort-btn {
+    min-height: 44px;
+    box-shadow: none;
+    background: none;
+    padding: 0;
+    color: var(--brand);
+    font-weight: 600;
+  }
+  .col-list-pane {
+    padding: 8px 16px 0;
+  }
+  .col-cards {
+    display: grid;
+    gap: 16px;
+  }
+  .m-mid-notice {
+    align-items: center;
+  }
+  .col-wards-section {
+    padding: 32px 0 32px;
+  }
+  .cn-backlink {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 12px;
+    color: var(--brand);
+    font-weight: 600;
+    font-size: 15px;
+    min-height: 44px;
+  }
+  .m-wards-sub {
+    margin-top: 4px;
+  }
+  .m-wards-list {
+    margin-top: 12px;
+  }
+  .col-seo-intro {
+    font-size: 13px;
+    line-height: 18px;
+    margin-top: 16px;
+  }
+  .col-list-pane {
+    padding-bottom: 64px;
+  }
+  .sort-options {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .sort-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 48px;
+    padding: 0 14px;
+    border-radius: var(--r-md);
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .sort-option:hover {
+    background: var(--canvas);
+  }
+  .sort-option.on {
+    background: var(--brand-50);
+    color: var(--brand);
+    font-weight: 600;
+  }
+  .m-map-fab-wrap {
+    position: fixed;
+    left: 50%;
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    z-index: 25;
+  }
+  .m-map-fab {
+    background: var(--ink);
+    color: #fff;
+    border-radius: 999px;
+    height: 40px;
+    font-size: 14px;
+    box-shadow: var(--sh-3);
+    padding: 0 16px;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .m-fab-state-map,
+  .m-fab-state-list {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .m-fab-state-map[hidden],
+  .m-fab-state-list[hidden] {
+    display: none;
+  }
+
+  /* Mobile Map Overlay (02c-district-map-mobile.png) */
+  .m-map-overlay {
+    position: fixed;
+    top: 172px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 12;
+    background: #ebefec;
+    overflow: hidden;
+  }
+  .m-map-overlay[hidden] {
+    display: none;
+  }
+  .m-map-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+  }
+  .m-map-locate {
+    position: absolute;
+    right: 16px;
+    top: 16px;
+    z-index: 500;
+    background: #fff;
+    box-shadow: var(--sh-2);
+    border-radius: 50%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .m-map-status {
+    position: absolute;
+    left: 16px;
+    right: 68px;
+    top: 16px;
+    z-index: 500;
+    background: var(--ink);
+    color: #fff;
+    font-size: 13px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    box-shadow: var(--sh-2);
+  }
+  .m-map-card-wrap {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 156px;
+    z-index: 500;
+  }
+  .m-map-card {
+    display: grid;
+    grid-template-columns: 116px 1fr;
+    box-shadow: var(--sh-3);
+    background: #fff;
+    border-radius: var(--r-lg);
+    overflow: hidden;
+    text-decoration: none;
+    color: inherit;
+  }
+  .m-map-card-img {
+    width: 116px;
+    height: 100%;
+    min-height: 116px;
+    object-fit: cover;
+    display: block;
+    background: var(--canvas);
+  }
+  .m-map-card-body {
+    padding: 12px 14px;
+    min-width: 0;
+  }
+  .m-map-card-price {
+    margin-top: 6px;
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .m-map-card-title {
+    font-weight: 500;
+    margin-top: 2px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .m-map-card-summary {
+    margin-top: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Leaflet custom markers & attribution */
+  :global(.lf-mpin-wrap),
+  :global(.lf-mschool-wrap) {
+    background: transparent !important;
+    border: none !important;
+  }
+  :global(.lf-mpin-wrap .mpin) {
+    border: none;
+    cursor: pointer;
+    font-family: inherit;
+    -webkit-tap-highlight-color: transparent;
+  }
+  :global(.leaflet-control-attribution) {
+    font-size: 11px !important;
+    background: rgba(255, 255, 255, 0.85) !important;
+    color: var(--ink-3) !important;
+    padding: 2px 6px !important;
+  }
+  .m-map-overlay :global(.leaflet-bottom.leaflet-right) {
+    bottom: 84px;
+    right: 8px;
+  }
+
+  /* Empty state */
+  .empty-state {
+    background: var(--surface);
+    border-radius: var(--r-xl);
+    box-shadow: var(--sh-1);
+    padding: 32px 20px;
+    text-align: center;
+    margin-top: 8px;
+  }
+  .empty-icon {
+    width: 48px;
+    height: 48px;
+    margin: 0 auto 12px;
+    border-radius: 50%;
+    background: var(--brand-soft);
+    color: var(--brand);
+    display: grid;
+    place-items: center;
+  }
+  .empty-desc {
+    margin: 8px auto 0;
+    max-width: 420px;
+  }
+  .empty-actions {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    flex-wrap: wrap;
+    margin-top: 16px;
+  }
+  .empty-nearby {
+    margin-top: 24px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+  }
+  .empty-nearby-chips {
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-top: 10px;
+  }
+
+  /* Filter Sheet */
+  .filter-sheet-root {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+  }
+  .filter-sheet-root[hidden] {
+    display: none;
+  }
+  .filter-scrim {
+    opacity: 0;
+    transition: opacity 220ms ease-out;
+  }
+  .filter-sheet-root.is-open .filter-scrim {
+    opacity: 1;
+  }
+  .filter-sheet {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+    height: 790px;
+    max-height: 94dvh;
+    transform: translateY(100%);
+    transition: transform 220ms ease-out;
+  }
+  .filter-sheet .sh-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 16px 12px;
+  }
+  .filter-sheet .sh-foot {
+    flex-shrink: 0;
+    padding: 12px 16px 24px;
+    border-top: 1px solid var(--line);
+    background: #fff;
+  }
+  .filter-sheet-root.is-open .filter-sheet {
+    transform: translateY(0);
+  }
+  @media (min-width: 768px) {
+    .filter-sheet {
+      inset: 50% auto auto 50%;
+      width: 480px;
+      height: auto;
+      max-height: 85vh;
+      margin: 0;
+      border-radius: var(--r-xl);
+      transform: translate(-50%, -50%);
+    }
+    .filter-sheet-root.is-open .filter-sheet {
+      transform: translate(-50%, -50%);
+    }
+    .filter-sheet .grab {
+      display: none;
+    }
+    .filter-sheet .sh-foot {
+      padding-bottom: 16px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .filter-scrim,
+    .filter-sheet {
+      transition: none;
+    }
+  }
+  .filter-section-first {
+    padding: 8px 0 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .filter-section {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .filter-section:last-child {
+    border-bottom: none;
+    padding-bottom: 4px;
+  }
+  .filter-section .t-headline {
+    margin-bottom: 8px !important;
+  }
+  .filter-hist {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 52px;
+    padding: 0 4px;
+  }
+  .filter-range-track {
+    position: relative;
+    height: 28px;
+    margin: 0 4px;
+  }
+  .filter-range-bg {
+    position: absolute;
+    top: 12px;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: var(--line);
+    border-radius: 2px;
+  }
+  .filter-range-fill {
+    position: absolute;
+    top: 12px;
+    left: 30%;
+    right: 40%;
+    height: 4px;
+    background: var(--brand);
+  }
+  .filter-range-thumb {
+    position: absolute;
+    top: 2px;
+    width: 24px;
+    height: 24px;
+    margin-left: -12px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: var(--sh-2), inset 0 0 0 1px var(--line-2);
+  }
+
+  /* Desktop >= 1024px */
+  @media (min-width: 1024px) {
+    :global(.topbar),
+    :global(.tabbar),
+    .m-filterbar,
+    .m-count-line,
+    .m-price-sort,
+    .m-mid-notice,
+    .m-wards-sub,
+    .m-wards-list,
+    .m-map-fab-wrap,
+    .m-map-overlay {
+      display: none;
+    }
+    :global(body.has-tabbar) {
+      padding-bottom: 0;
+    }
+    .col-title-band {
+      background: #fff;
+      border-bottom: 1px solid var(--line);
+      padding: 0;
+    }
+    .col-title-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 32px 16px;
+    }
+    .col-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 4px;
+      gap: 16px;
+    }
+    .col-h1 {
+      font-size: 28px;
+      line-height: 36px;
+    }
+    .d-h1-count {
+      display: inline;
+      font-weight: 500;
+      font-size: 18px;
+    }
+    .d-view-seg {
+      display: grid;
+      width: 240px;
+      flex-shrink: 0;
+    }
+    .d-filter-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+    .d-sort-btn {
+      margin-left: auto;
+      text-decoration: none;
+    }
+    .col-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 560px;
+      max-width: 1280px;
+      margin: 0 auto;
+      min-height: 900px;
+    }
+    .col-split.list-only {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .col-split.list-only .d-map-pane {
+      display: none;
+    }
+    .col-list-pane {
+      padding: 24px 32px;
+      min-width: 0;
+    }
+    .col-cards {
+      grid-template-columns: repeat(2, 1fr);
+      gap: 24px;
+    }
+    .d-mid-notice {
+      display: flex;
+      margin-top: 24px;
+      align-items: center;
+    }
+    .col-wards-section {
+      padding: 0;
+      margin-top: 40px;
+    }
+    .d-wards-chips {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .col-seo-intro {
+      font-size: 15px;
+      line-height: 22px;
+      margin-top: 16px;
+      max-width: 720px;
+    }
+    .d-map-pane {
+      display: block;
+      position: relative;
+      min-width: 0;
+      min-height: 828px;
+      border-left: 1px solid var(--line);
+      background: #ebefec;
+      overflow: hidden;
+    }
+    .d-map-pane :global(.leaflet-bottom.leaflet-right) {
+      right: 8px;
+      bottom: 6px;
+      max-width: calc(100% - 16px);
+    }
+    .d-map-pane :global(.leaflet-control-attribution) {
+      margin: 0 !important;
+      border-radius: 6px;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .d-map-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+    .d-map-search-move-wrap {
+      position: absolute;
+      left: 50%;
+      top: 16px;
+      transform: translateX(-50%);
+      z-index: 500;
+    }
+    .d-map-search-move {
+      background: #fff;
+      color: var(--ink);
+      box-shadow: var(--sh-2);
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .d-map-zoom {
+      position: absolute;
+      right: 16px;
+      bottom: 38px;
+      z-index: 500;
+      display: grid;
+      gap: 8px;
+    }
+    .d-map-zoom-btn {
+      background: #fff;
+      box-shadow: var(--sh-2);
+      border-radius: 12px;
+    }
+    :global(.footer.site-footer) {
+      margin-top: 0;
+      width: 100%;
+      position: relative;
+      z-index: 2;
+    }
+  }
+  .col-answer-copy {
+    margin: 8px 0 12px;
+    font-size: 15px;
+    line-height: 22px;
+    color: var(--ink-2);
+  }
+  .col-insights-card,
+  .col-hcm-summary,
+  .col-faq-section {
+    margin-top: 20px;
+    padding: 16px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md, 12px);
+  }
+  .col-insights-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .col-insights-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+  }
+  .col-insight-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    background: var(--canvas);
+    border-radius: var(--r-sm, 8px);
+  }
+  .col-insight-item strong {
+    font-size: 16px;
+    color: var(--ink);
+  }
+  .col-summary-table-wrap {
+    margin-top: 12px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .col-summary-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .col-summary-table th,
+  .col-summary-table td {
+    padding: 10px 12px;
+    text-align: left;
+    border-bottom: 1px solid var(--line);
+  }
+  .col-summary-table th {
+    font-weight: 600;
+    color: var(--ink-2);
+    background: var(--canvas);
+  }
+  .col-summary-table a {
+    color: var(--primary);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .col-summary-table a:hover {
+    text-decoration: underline;
+  }
+  .col-faq-list {
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .col-faq-item {
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm, 8px);
+    background: var(--canvas);
+  }
+  .col-faq-q {
+    cursor: pointer;
+    padding: 12px 14px;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    font-weight: 600;
+    font-size: 15px;
+    line-height: 22px;
+    color: var(--ink);
+  }
+  .col-faq-a {
+    margin: 0;
+    padding: 0 14px 12px;
+  }
+</style>

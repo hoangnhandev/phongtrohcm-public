@@ -1,0 +1,61 @@
+---
+import StaticPage from '@/components/StaticPage.astro';
+import { formatHotlineDisplay } from '@/lib/booking';
+
+const hotlineRaw = (Astro.locals.runtime?.env?.HOTLINE ?? '0976701703').replace(/\D/g, '');
+const hotlineDisplay = formatHotlineDisplay(hotlineRaw);
+---
+
+<StaticPage
+  title="Hướng dẫn tránh lừa cọc khi thuê phòng trọ TP.HCM · phongtrohcm.com"
+  description="6 nguyên tắc vàng giúp sinh viên và người đi làm tránh lừa đảo tiền cọc khi thuê phòng trọ tại TP.HCM."
+  heading="Hướng dẫn tránh lừa cọc khi thuê phòng trọ"
+  eyebrow="An toàn thuê phòng"
+  ogType="article"
+>
+  <div class="notice notice-warn">
+    <div>
+      <b>Nguyên tắc số 1:</b> Không bao giờ chuyển khoản đặt cọc giữ chỗ trước khi trực tiếp bước
+      vào xem đúng căn phòng sẽ ở.
+    </div>
+  </div>
+
+  <div class="sp-card">
+    <h2>1. Kiểm tra ảnh và giá bất thường</h2>
+    <ul>
+      <li>Cảnh giác với tin đăng phòng đẹp, đầy đủ nội thất ở trung tâm nhưng giá rẻ hơn 30–40% mặt bằng chung.</li>
+      <li>Hỏi rõ <b>tất cả chi phí hàng tháng</b>: điện (kWh), nước (m³ hay đầu người), gửi xe, wifi, rác, phí quản lý trước khi đi xem.</li>
+    </ul>
+  </div>
+
+  <div class="sp-card">
+    <h2>2. Xem phòng trực tiếp & đối chiếu chủ nhà</h2>
+    <ul>
+      <li>Chỉ hẹn xem phòng vào ban ngày, nên đi cùng bạn bè nếu có thể.</li>
+      <li>Kiểm tra tình trạng thực tế: áp lực nước, máy lạnh, khóa cửa, sóng điện thoại, lối thoát hiểm PCCC.</li>
+      <li>Khi ký hợp đồng cọc, yêu cầu xem giấy tờ chứng minh quyền cho thuê và ghi rõ thông tin CCCD, số tiền cọc, ngày nhận phòng, điều kiện hoàn cọc.</li>
+    </ul>
+  </div>
+
+  <div class="sp-card">
+    <h2>3. Đọc kỹ điều khoản hợp đồng trước khi chuyển tiền</h2>
+    <ul>
+      <li>Không ký hợp đồng trắng hoặc hợp đồng mập mờ điều khoản phạt khi chấm dứt sớm.</li>
+      <li>Chụp ảnh hiện trạng phòng và đồng hồ điện/nước tại thời điểm bàn giao để tránh tranh chấp khi trả phòng.</li>
+      <li>Chuyển khoản ghi rõ nội dung: <i>"Dat coc thue phong [so phong] tai [dia chi] tu ngay..."</i>.</li>
+    </ul>
+  </div>
+
+  <div class="sp-card">
+    <h2>4. Báo tin nghi ngờ lừa đảo</h2>
+    <p>
+      Nếu bạn gặp tin đăng sai giá, ảnh giả hoặc yêu cầu chuyển cọc trước khi xem phòng trên
+      phongtrohcm.com, hãy nhấn nút <b>Báo cáo tin này</b> ngay trên trang chi tiết phòng hoặc gọi
+      hotline <b>{hotlineDisplay}</b> để chúng tôi xử lý ngay.
+    </p>
+    <div class="row" style="gap: 10px; margin-top: 12px; flex-wrap: wrap">
+      <a class="btn btn-primary" href={`tel:${hotlineRaw}`}>Gọi {hotlineDisplay}</a>
+      <a class="btn btn-outline" href="/phong-tro/quan-binh-thanh">Tìm phòng đã kiểm duyệt</a>
+    </div>
+  </div>
+</StaticPage>

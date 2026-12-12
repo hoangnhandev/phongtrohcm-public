@@ -1,0 +1,78 @@
+---
+import AdminShell from '@/components/AdminShell.astro';
+import { createDb } from '@/db';
+import { getSessionUser } from '@/server/auth';
+import { listAdminPartners } from '@/server/partners';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const preselectedId = Astro.url.searchParams.get('doi-tac')?.trim() || '';
+const partnersData = await listAdminPartners(db);
+const activePartners = partnersData.items.filter((p) => p.status !== 'ended');
+---
+
+<AdminShell
+  title="Đăng tin mới cho đối tác — Quản trị phongtrohcm.com"
+  pageHeading="Đăng tin mới cho đối tác"
+  activeNav="doi-tac"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={partnersData.sidebar}
+>
+  <div slot="topbar-right" class="adm-topbar-actions">
+    <a href="/admin/doi-tac" class="adm-btn adm-btn-secondary">← Nhà trọ đối tác</a>
+  </div>
+
+  <div class="adm-partners-wrap">
+    <div class="adm-detail-grid">
+      <section class="adm-card">
+        <h2 class="adm-card-title">Chọn đối tác để đăng tin thay</h2>
+        <p style="margin:0 0 16px;font-size:14px;color:#5d6a62;line-height:1.5;">
+          Tin đăng sẽ gắn nhãn <strong>Do phongtrohcm.com quản lý</strong> và mọi liên hệ (Gọi, Zalo, Đặt lịch) sẽ đi về số <strong>0976 701 703</strong>.
+        </p>
+
+        <form action="/chu-nha/dang-tin" method="get" class="adm-form-grid">
+          <input type="hidden" name="new" value="1" />
+          <div class="adm-field is-full">
+            <label for="partner-picker">Nhà trọ đối tác *</label>
+            <select id="partner-picker" name="partner_id" required>
+              <option value="">— Chọn nhà trọ đối tác —</option>
+              {
+                activePartners.map((p) => (
+                  <option value={p.id} selected={p.id === preselectedId}>
+                    {p.public_name} ({p.coverage_area_names.join(', ') || 'TP.HCM'})
+                  </option>
+                ))
+              }
+            </select>
+          </div>
+
+          <div class="adm-field is-full" style="flex-direction:row;justify-content:flex-end;gap:10px;margin-top:6px;">
+            <a href="/admin/doi-tac" class="adm-btn adm-btn-secondary">Hủy</a>
+            <button type="submit" class="adm-btn adm-btn-primary" data-testid="start-partner-post">
+              Tiếp tục vào form 5 bước →
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <aside class="adm-card" aria-label="Lưu ý khi đăng tin thay đối tác">
+        <h2 class="adm-card-title">Quy trình đăng tin thay đối tác</h2>
+        <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:1.5;color:#49574f;">
+          <li>Tin đăng tự động gắn huy hiệu <strong>Do phongtrohcm.com quản lý</strong>.</li>
+          <li>Số điện thoại riêng, địa chỉ chính xác và thông tin nội bộ của đối tác không hiển thị công khai.</li>
+          <li>Mọi lượt nhấn Gọi, Zalo và đặt lịch xem phòng đều định tuyến về hotline <strong>0976 701 703</strong> và ghi nhận vào CRM để đối soát hoa hồng.</li>
+          <li>Chuẩn bị đủ 5 khoản chi phí (điện, nước, gửi xe, wifi, rác) và tối thiểu 3 ảnh chụp thực tế.</li>
+        </ul>
+      </aside>
+    </div>
+  </div>
+</AdminShell>

@@ -1,0 +1,179 @@
+---
+import { createDb } from '@/db';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import '@/styles/auth.css';
+import { isZaloLoginEnabled } from '@/lib/auth';
+import { resolveAppEnv } from '@/lib/robots';
+import { sanitizeReturnTo } from '@/lib/return-to';
+import { getSessionUser, isZaloRelayAvailable } from '@/server/auth';
+
+const returnTo = sanitizeReturnTo(Astro.url.searchParams.get('return_to'));
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const d1 = runtimeEnv?.DB;
+if (d1) {
+  const db = createDb(d1);
+  const currentUser = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+  if (currentUser) {
+    return Astro.redirect(returnTo, 302);
+  }
+}
+
+const appEnv = resolveAppEnv(runtimeEnv?.APP_ENV, process.env.APP_ENV);
+const zaloEnabled =
+  isZaloLoginEnabled(runtimeEnv?.FEATURE_ZALO_LOGIN) &&
+  (await isZaloRelayAvailable({
+    relayUrl: runtimeEnv?.ZALO_RELAY_URL,
+    relaySecret: runtimeEnv?.ZALO_RELAY_SECRET,
+    appEnv,
+  }));
+const isMockZaloAvailable = appEnv !== 'production' && !runtimeEnv?.ZALO_APP_SECRET;
+const returnToQs = `return_to=${encodeURIComponent(returnTo)}`;
+const zaloMockQs = isMockZaloAvailable ? '&mock=landlord_demo' : '';
+const zaloHref = `/api/v1/auth/zalo/start?${returnToQs}${zaloMockQs}`;
+const phoneHref = `/chu-nha?${returnToQs}`;
+
+const rawError = Astro.url.searchParams.get('error');
+let errorMessage: string | null = null;
+if (rawError) {
+  switch (rawError) {
+    case 'zalo_code_invalid':
+    case 'zalo_state_invalid':
+    case 'zalo_state_missing':
+    case 'zalo_expired':
+      errorMessage = 'Phiên đăng nhập Zalo đã hết hạn hoặc bị gián đoạn. Bạn bấm thử lại nhé.';
+      break;
+    case 'zalo_cancelled':
+      errorMessage = 'Bạn đã huỷ đăng nhập Zalo.';
+      break;
+    case 'zalo_upstream':
+    case 'zalo_unavailable':
+      errorMessage = 'Zalo đang bận, vui lòng thử lại sau ít phút.';
+      break;
+    default:
+      errorMessage = 'Đăng nhập Zalo không thành công. Bạn vui lòng thử lại.';
+      break;
+  }
+}
+---
+
+<BaseLayout
+  title="Đăng nhập · phongtrohcm.com"
+  description="Đăng nhập tài khoản phongtrohcm.com bằng Zalo hoặc số điện thoại."
+  robots="noindex, nofollow"
+>
+  <main class="auth-shell">
+    <div class="auth-card">
+      <div class="navbar auth-navbar">
+        <a class="iconbtn" href="/" aria-label="Quay lại">
+          <svg
+            class="ic"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="m15 18l-6-6l6-6"
+            />
+          </svg>
+        </a>
+        <span></span>
+        <span></span>
+      </div>
+
+      <div class="auth-body">
+        <img src="/brand/logo-icon.svg" alt="" class="auth-logo" width="56" height="56" />
+        <h1 class="t-title1 auth-title">Đăng nhập</h1>
+        <p class="t-callout muted auth-sub">
+          Đăng nhập nhanh bằng Zalo để lưu phòng yêu thích và quản lý tài khoản.
+        </p>
+
+        {
+          errorMessage && (
+            <div class="auth-error-box" role="alert">
+              <p class="t-callout">{errorMessage}</p>
+              {zaloEnabled && (
+                <a href={zaloHref} class="btn btn-zalo btn-block auth-retry-btn">
+                  Thử lại với Zalo
+                </a>
+              )}
+            </div>
+          )
+        }
+
+        {
+          zaloEnabled && (
+            <>
+              <a
+                href={zaloHref}
+                id="auth-zalo-btn"
+                class="btn btn-zalo btn-block auth-zalo-primary"
+                data-zalo-start
+              >
+                <svg
+                  class="ic ic-sm"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                    d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092a10 10 0 1 0-4.777-4.719"
+                  />
+                </svg>
+                Tiếp tục với Zalo
+              </a>
+              <div class="auth-divider t-foot muted" role="separator">
+                <span>hoặc</span>
+              </div>
+            </>
+          )
+        }
+
+        <a href={phoneHref} class="btn btn-outline btn-block auth-phone-link">
+          Đăng nhập bằng số điện thoại
+        </a>
+      </div>
+    </div>
+  </main>
+</BaseLayout>
+
+<style>
+  .auth-error-box {
+    margin: 0 0 16px;
+    padding: 12px 14px;
+    border-radius: var(--r-md, 12px);
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    text-align: left;
+  }
+
+  .auth-error-box p {
+    margin: 0;
+  }
+
+  .auth-retry-btn {
+    margin-top: 10px;
+  }
+
+  .auth-phone-link {
+    margin-top: 20px;
+    height: 52px;
+  }
+</style>

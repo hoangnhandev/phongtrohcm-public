@@ -1,0 +1,27 @@
+---
+interface Props {
+  padding?: 'sm' | 'md';
+  class?: string;
+}
+
+const { padding = 'md', class: className = '' } = Astro.props;
+---
+
+<div class:list={['ui-card', `ui-card-${padding}`, className]}>
+  <slot />
+</div>
+
+<style>
+  .ui-card {
+    background: var(--surface);
+    border-radius: var(--r-lg);
+    box-shadow: var(--sh-1);
+    border: 1px solid var(--line);
+  }
+  .ui-card-sm {
+    padding: var(--s3);
+  }
+  .ui-card-md {
+    padding: var(--s4);
+  }
+</style>

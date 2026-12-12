@@ -1,0 +1,82 @@
+name = "phongtrohcm"
+main = "dist/_worker.js/index.js"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "phongtrohcm-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "drizzle"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "phongtrohcm-media"
+
+[vars]
+APP_ENV = "local"
+ZALO_APP_ID = "3243069111387375566"
+HOTLINE = "0976701703"
+
+# Daily cron at 00:30 ICT (17:30 UTC)
+[triggers]
+crons = ["30 17 * * *"]
+
+[env.staging]
+name = "phongtrohcm-staging"
+
+[env.staging.triggers]
+crons = ["30 17 * * *"]
+
+[env.staging.vars]
+APP_ENV = "staging"
+ZALO_APP_ID = "3243069111387375566"
+HOTLINE = "0976701703"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "phongtrohcm-db-staging"
+database_id = "59c6e2a5-0825-44b3-8a56-d8064a53e3d4"
+migrations_dir = "drizzle"
+
+[[env.staging.r2_buckets]]
+binding = "MEDIA"
+bucket_name = "phongtrohcm-media-staging"
+
+[env.production]
+name = "phongtrohcm"
+
+[[env.production.routes]]
+pattern = "phongtrohcm.com"
+custom_domain = true
+
+[[env.production.routes]]
+pattern = "www.phongtrohcm.com"
+custom_domain = true
+
+[env.production.triggers]
+crons = ["30 17 * * *"]
+
+[env.production.vars]
+APP_ENV = "production"
+ZALO_APP_ID = "3243069111387375566"
+ZALO_RELAY_URL = "https://zalo-relay.phongtrohcm.com"
+HOTLINE = "0976701703"
+FIREBASE_PROJECT_ID = "phongtrohcm"
+FIREBASE_API_KEY = "__REDACTED__"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGa-bDBgGEYIzsEL"
+REVIEW_WEBHOOK_URL = "https://api2.cursor.sh/automations/webhook/58608a7d-f536-5f40-885e-343a866dd2db"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "phongtrohcm-db"
+database_id = "78cd2983-091b-4c7f-86f6-42d7866320b9"
+migrations_dir = "drizzle"
+
+[[env.production.r2_buckets]]
+binding = "MEDIA"
+bucket_name = "phongtrohcm-media"

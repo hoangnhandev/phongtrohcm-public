@@ -1,0 +1,375 @@
+---
+import AdminShell from '@/components/AdminShell.astro';
+import Icon from '@/components/Icon.astro';
+import { createDb } from '@/db';
+import { formatCommissionBp, formatPartnerStatusVi } from '@/lib/partners';
+import { getSessionUser } from '@/server/auth';
+import { listAdminPartners } from '@/server/partners';
+
+const d1 = Astro.locals.runtime?.env?.DB;
+if (!d1) {
+  return new Response('Not Found', { status: 404 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+if (!user || user.role !== 'admin') {
+  return new Response('Not Found', { status: 404 });
+}
+
+const initialData = await listAdminPartners(db);
+const seedJson = JSON.stringify(initialData).replace(/</g, '\\u003c');
+const commissionSub =
+  initialData.kpis.commission_month_vnd > 0
+    ? `hoa hồng: ${initialData.kpis.commission_month_vnd.toLocaleString('vi-VN')}đ`
+    : 'hoa hồng: chờ chốt tỷ lệ';
+---
+
+<AdminShell
+  title="Nhà trọ đối tác — Quản trị phongtrohcm.com"
+  pageHeading="Nhà trọ đối tác"
+  activeNav="doi-tac"
+  adminName={user.display_name || 'Nhân Hoàng'}
+  counts={initialData.sidebar}
+>
+  <div slot="topbar-right" class="adm-topbar-actions">
+    <a
+      href={`/api/v1/admin/partners/report.csv?month=${initialData.kpis.month_iso}`}
+      class="adm-btn adm-btn-secondary"
+      data-testid="export-monthly-csv"
+    >
+      <Icon name="file-text" size="sm" />
+      <span>Xuất báo cáo tháng</span>
+    </a>
+    <button
+      type="button"
+      class="adm-btn adm-btn-primary"
+      id="btn-open-create-partner"
+      data-testid="open-create-partner"
+    >
+      <Icon name="plus" size="sm" />
+      <span>Thêm đối tác</span>
+    </button>
+  </div>
+
+  <div class="adm-partners-wrap" id="adm-partners-root">
+    <div id="adm-partners-toast" class="adm-toast" role="status" aria-live="polite"></div>
+
+    <section class="adm-kpi-grid" aria-label="Chỉ số đối tác">
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Đối tác đang hợp tác</span>
+        <strong class="adm-kpi-value" data-kpi="active-partners">{initialData.kpis.active_partners}</strong>
+        <span class="adm-kpi-sub" data-kpi="paused-partners">{initialData.kpis.paused_partners} tạm dừng</span>
+      </article>
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Phòng còn trống</span>
+        <strong class="adm-kpi-value" data-kpi="available-rooms">{initialData.kpis.available_rooms}</strong>
+        <span class="adm-kpi-sub" data-kpi="total-rooms">trên {initialData.kpis.total_rooms} phòng</span>
+      </article>
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Lead tháng {initialData.kpis.month_number}</span>
+        <strong class="adm-kpi-value" data-kpi="leads-month">{initialData.kpis.leads_month}</strong>
+        <span class="adm-kpi-sub">tất cả về 0976 701 703</span>
+      </article>
+      <article class="adm-kpi-card">
+        <span class="adm-kpi-label">Đã chốt tháng {initialData.kpis.month_number}</span>
+        <strong class="adm-kpi-value" data-kpi="closed-month">{initialData.kpis.closed_month}</strong>
+        <span class="adm-kpi-sub" data-kpi="commission-sub">{commissionSub}</span>
+      </article>
+    </section>
+
+    <section class="adm-filter-bar" aria-label="Bộ lọc đối tác">
+      <div class="adm-search-box">
+        <span class="adm-search-ico" aria-hidden="true">
+          <Icon name="search" size="sm" />
+        </span>
+        <input
+          type="search"
+          id="partner-search-input"
+          class="adm-search-input"
+          placeholder="Tìm đối tác, khu vực..."
+          aria-label="Tìm đối tác, khu vực"
+         spellcheck="false"/>
+      </div>
+      <button type="button" class="adm-pill-btn is-active" data-status-pill="active">
+        Đang hợp tác
+      </button>
+      <button type="button" class="adm-pill-btn" data-status-pill="paused">
+        Tạm dừng
+      </button>
+      <button type="button" class="adm-pill-btn" id="pill-has-vacancy">
+        Có phòng trống
+      </button>
+    </section>
+
+    <section class="adm-table-card" aria-label="Danh sách nhà trọ đối tác">
+      <div class="adm-table-wrap">
+        <table class="adm-table">
+          <thead>
+            <tr>
+              <th>Đối tác</th>
+              <th>Phòng</th>
+              <th>Còn trống</th>
+              <th>Hoa hồng</th>
+              <th>Lead 30 ngày</th>
+              <th>Lịch xem</th>
+              <th>Đã chốt</th>
+              <th>Trạng thái</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="partners-table-body">
+            {
+              initialData.items.map((p) => (
+                <tr data-partner-row={p.id}>
+                  <td>
+                    <div class="adm-partner-cell">
+                      <span class="adm-partner-initials" aria-hidden="true">
+                        {p.initials}
+                      </span>
+                      <div>
+                        <span class="adm-partner-name">{p.public_name}</span>
+                        <span class="adm-partner-areas">
+                          {p.coverage_area_names.join(', ') || 'TP.HCM'}
+                        </span>
+                      </div>
+                    </div>
+                  </td>
+                  <td>{p.room_count}</td>
+                  <td>{p.available_count}</td>
+                  <td class={p.commission_rate_bp === null ? 'adm-commission-muted' : ''}>
+                    {formatCommissionBp(p.commission_rate_bp)}
+                  </td>
+                  <td>{p.leads_30d}</td>
+                  <td>{p.viewings_30d}</td>
+                  <td>{p.closed_30d}</td>
+                  <td>
+                    <span class:list={['adm-status-pill', `is-${p.status}`]}>
+                      {formatPartnerStatusVi(p.status)}
+                    </span>
+                  </td>
+                  <td>
+                    <a href={`/admin/doi-tac/${p.id}`} class="adm-view-btn">
+                      Xem
+                    </a>
+                  </td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    {
+      initialData.has_demo_partners && (
+        <p class="adm-demo-note">
+          Tên đối tác ngoài Minh Trung Royalhomesg là ví dụ minh hoạ.
+        </p>
+      )
+    }
+  </div>
+
+  <!-- Create partner modal -->
+  <div class="adm-modal-backdrop" id="create-partner-modal" role="dialog" aria-modal="true" aria-labelledby="create-partner-title">
+    <div class="adm-modal">
+      <div class="adm-modal-head">
+        <h2 class="adm-modal-title" id="create-partner-title">Thêm nhà trọ đối tác</h2>
+        <button type="button" class="adm-btn adm-btn-secondary adm-btn-sm" id="btn-close-create-partner">
+          Đóng
+        </button>
+      </div>
+      <form id="create-partner-form" class="adm-form-grid">
+        <div class="adm-field">
+          <label for="cp-name">Tên thật đối tác *</label>
+          <input id="cp-name" name="name" required placeholder="VD: Minh Trung Royalhomesg"  spellcheck="false"/>
+        </div>
+        <div class="adm-field">
+          <label for="cp-display-name">Tên hiển thị công khai</label>
+          <input id="cp-display-name" name="display_name" placeholder="Để trống sẽ dùng tên thật"  spellcheck="false"/>
+        </div>
+        <div class="adm-field is-full">
+          <label for="cp-intro">Giới thiệu ngắn (tối đa 300 ký tự)</label>
+          <textarea id="cp-intro" name="intro" rows="2" maxlength="300" placeholder="Hệ thống phòng gác lửng và studio..." spellcheck="false"></textarea>
+        </div>
+        <div class="adm-field">
+          <label for="cp-phone">SĐT liên hệ riêng (chỉ admin)</label>
+          <input id="cp-phone" name="private_phone_e164" placeholder="+8490xxxxxxx"  spellcheck="false"/>
+        </div>
+        <div class="adm-field">
+          <label for="cp-zalo">Zalo riêng (chỉ admin)</label>
+          <input id="cp-zalo" name="private_zalo" placeholder="090xxxxxxx"  spellcheck="false"/>
+        </div>
+        <div class="adm-field is-full">
+          <label for="cp-address">Địa chỉ riêng (chỉ admin)</label>
+          <input id="cp-address" name="private_address" placeholder="Số nhà, đường..."  spellcheck="false"/>
+        </div>
+        <div class="adm-field">
+          <label for="cp-commission">Tỷ lệ hoa hồng (%)</label>
+          <input id="cp-commission" name="commission_percent" type="number" step="0.5" min="0" max="100" placeholder="Để trống = chưa chốt"  spellcheck="false"/>
+        </div>
+        <div class="adm-field">
+          <label for="cp-commission-note">Ghi chú hoa hồng</label>
+          <input id="cp-commission-note" name="commission_note" placeholder="VD: Chốt theo hợp đồng 6 tháng"  spellcheck="false"/>
+        </div>
+        <div class="adm-field is-full" style="flex-direction: row; justify-content: flex-end; gap: 10px; margin-top: 6px;">
+          <button type="button" class="adm-btn adm-btn-secondary" id="btn-cancel-create-partner">Hủy</button>
+          <button type="submit" class="adm-btn adm-btn-primary" id="btn-submit-create-partner">Tạo đối tác</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script id="adm-partners-seed" type="application/json" set:html={seedJson} />
+
+  <script>
+    import {
+      formatCommissionBp,
+      formatPartnerStatusVi,
+      parseCommissionPercentToBp,
+    } from '@/lib/partners';
+    import type { AdminPartnerListItemDto, AdminPartnersListResponse } from '@/server/partners';
+
+    const seedEl = document.getElementById('adm-partners-seed');
+    const tbody = document.getElementById('partners-table-body');
+    const searchInput = document.getElementById('partner-search-input') as HTMLInputElement | null;
+    const statusPills = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-status-pill]'));
+    const vacancyPill = document.getElementById('pill-has-vacancy') as HTMLButtonElement | null;
+    const modal = document.getElementById('create-partner-modal');
+    const openBtn = document.getElementById('btn-open-create-partner');
+    const closeBtn = document.getElementById('btn-close-create-partner');
+    const cancelBtn = document.getElementById('btn-cancel-create-partner');
+    const createForm = document.getElementById('create-partner-form') as HTMLFormElement | null;
+    const toastEl = document.getElementById('adm-partners-toast');
+
+    if (seedEl && tbody) {
+      let allPartners: AdminPartnerListItemDto[] = (
+        JSON.parse(seedEl.textContent || '{}') as AdminPartnersListResponse
+      ).items || [];
+      let statusFilter: 'all' | 'active' | 'paused' = 'all';
+      let hasVacancy = false;
+      let searchQuery = '';
+
+      function escapeHtml(str: string): string {
+        return str
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function showToast(msg: string, tone: 'ok' | 'err') {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.className = `adm-toast is-${tone}`;
+      }
+
+      function renderRows() {
+        const q = searchQuery.trim().toLowerCase();
+        const filtered = allPartners.filter((p) => {
+          if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+          if (hasVacancy && p.available_count <= 0) return false;
+          if (q) {
+            const hay = `${p.name} ${p.public_name} ${p.coverage_area_names.join(' ')}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (filtered.length === 0) {
+          tbody!.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#5d6a62;padding:28px;">Không có đối tác nào phù hợp bộ lọc.</td></tr>`;
+          return;
+        }
+
+        tbody!.innerHTML = filtered
+          .map(
+            (p) => `
+          <tr data-partner-row="${escapeHtml(p.id)}">
+            <td>
+              <div class="adm-partner-cell">
+                <span class="adm-partner-initials" aria-hidden="true">${escapeHtml(p.initials)}</span>
+                <div>
+                  <span class="adm-partner-name">${escapeHtml(p.public_name)}</span>
+                  <span class="adm-partner-areas">${escapeHtml(p.coverage_area_names.join(', ') || 'TP.HCM')}</span>
+                </div>
+              </div>
+            </td>
+            <td>${p.room_count}</td>
+            <td>${p.available_count}</td>
+            <td class="${p.commission_rate_bp === null ? 'adm-commission-muted' : ''}">${escapeHtml(formatCommissionBp(p.commission_rate_bp))}</td>
+            <td>${p.leads_30d}</td>
+            <td>${p.viewings_30d}</td>
+            <td>${p.closed_30d}</td>
+            <td><span class="adm-status-pill is-${escapeHtml(p.status)}">${escapeHtml(formatPartnerStatusVi(p.status))}</span></td>
+            <td><a href="/admin/doi-tac/${encodeURIComponent(p.id)}" class="adm-view-btn">Xem</a></td>
+          </tr>`
+          )
+          .join('');
+      }
+
+      statusPills.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = btn.dataset.statusPill as 'active' | 'paused';
+          statusFilter = statusFilter === val ? 'all' : val;
+          statusPills.forEach((b) => {
+            b.classList.toggle('is-active', b.dataset.statusPill === statusFilter);
+          });
+          renderRows();
+        });
+      });
+
+      vacancyPill?.addEventListener('click', () => {
+        hasVacancy = !hasVacancy;
+        vacancyPill.classList.toggle('is-active', hasVacancy);
+        renderRows();
+      });
+
+      searchInput?.addEventListener('input', () => {
+        searchQuery = searchInput.value;
+        renderRows();
+      });
+
+      const closeModal = () => modal?.classList.remove('is-open');
+      openBtn?.addEventListener('click', () => modal?.classList.add('is-open'));
+      closeBtn?.addEventListener('click', closeModal);
+      cancelBtn?.addEventListener('click', closeModal);
+
+      createForm?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(createForm);
+        const commBp = parseCommissionPercentToBp(fd.get('commission_percent') as string);
+        const payload = {
+          name: String(fd.get('name') || '').trim(),
+          display_name: String(fd.get('display_name') || '').trim() || null,
+          intro: String(fd.get('intro') || '').trim() || null,
+          private_phone_e164: String(fd.get('private_phone_e164') || '').trim() || null,
+          private_zalo: String(fd.get('private_zalo') || '').trim() || null,
+          private_address: String(fd.get('private_address') || '').trim() || null,
+          commission_rate_bp: commBp,
+          commission_note: String(fd.get('commission_note') || '').trim() || null,
+        };
+
+        const res = await fetch('/api/v1/admin/partners', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          partner?: AdminPartnerListItemDto;
+          error?: { message_vi?: string };
+        };
+        if (!res.ok || !data.partner) {
+          showToast(data.error?.message_vi || 'Không thể tạo đối tác.', 'err');
+          return;
+        }
+        allPartners = [...allPartners, data.partner];
+        renderRows();
+        createForm.reset();
+        closeModal();
+        showToast(`Đã thêm đối tác "${data.partner.public_name}".`, 'ok');
+      });
+    }
+  </script>
+</AdminShell>

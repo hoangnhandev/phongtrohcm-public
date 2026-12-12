@@ -1,0 +1,50 @@
+---
+import { createDb } from '@/db';
+import { getSessionUser } from '@/server/auth';
+import {
+  createListingDraft,
+  type DraftDto,
+  DraftError,
+  getLatestDraftForUser,
+  shouldReuseExistingDraft,
+} from '@/server/post-drafts';
+import { listListingPhotos } from '@/server/photos';
+
+const runtimeEnv = Astro.locals.runtime?.env;
+const d1 = runtimeEnv?.DB;
+
+if (!d1) {
+  return new Response('Database unavailable', { status: 500 });
+}
+
+const db = createDb(d1);
+const user = await getSessionUser(db, Astro.request.headers.get('cookie') ?? undefined);
+
+if (!user) {
+  const returnTo = encodeURIComponent(`${Astro.url.pathname}${Astro.url.search}`);
+  return Astro.redirect(`/chu-nha?return_to=${returnTo}`);
+}
+
+const forceNew = Astro.url.searchParams.get('new') === '1';
+const partnerId = Astro.url.searchParams.get('partner_id')?.trim() || undefined;
+
+try {
+  let draft: DraftDto | null = null;
+  if (!partnerId) {
+    const latest = await getLatestDraftForUser(db, user);
+    const latestPhotoCount = latest ? (await listListingPhotos(db, latest.id)).length : 0;
+    if (latest && shouldReuseExistingDraft({ forceNew, latestDraft: latest, latestDraftPhotoCount: latestPhotoCount })) {
+      draft = latest;
+    }
+  }
+  if (!draft) {
+    draft = await createListingDraft(db, user, { partnerId });
+  }
+  return Astro.redirect(`/chu-nha/dang-tin/${draft.id}/1`);
+} catch (err) {
+  if (err instanceof DraftError) {
+    return new Response(err.message_vi, { status: err.status });
+  }
+  throw err;
+}
+---

@@ -1,0 +1,254 @@
+---
+import BookingSheet from '@/components/BookingSheet.astro';
+import Icon from '@/components/Icon.astro';
+import ListingCard from '@/components/ListingCard.astro';
+import DesktopHeader from '@/components/ui/DesktopHeader.astro';
+import Footer from '@/components/ui/Footer.astro';
+import TopBar from '@/components/ui/TopBar.astro';
+import { createDb } from '@/db';
+import { formatPriceTrieu } from '@/db/public-listings';
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { deriveMediaVariantKeys } from '@/lib/media';
+import { getPublicPartnerPayload, type PublicPartnerPayload } from '@/server/partners';
+
+const slug = Astro.params.slug ?? '';
+const runtimeEnv = Astro.locals.runtime?.env;
+const d1 = runtimeEnv?.DB;
+
+let payload: PublicPartnerPayload | null = null;
+
+if (d1 && slug) {
+  try {
+    const db = createDb(d1);
+    payload = await getPublicPartnerPayload(db, slug, { appEnv: runtimeEnv?.APP_ENV });
+  } catch {
+    payload = null;
+  }
+}
+
+if (!payload) {
+  Astro.response.status = 404;
+}
+
+const firstListing = payload?.listings[0] ?? null;
+const firstCoverUrl = firstListing?.cover_key
+  ? `/media/${deriveMediaVariantKeys(firstListing.cover_key).w480}`
+  : '';
+---
+
+<BaseLayout
+  title={payload ? `${payload.partner.public_name} — Nhà trọ đối tác | phongtrohcm.com` : 'Không tìm thấy đối tác'}
+  description={payload?.partner.intro ?? undefined}
+>
+  <div class="mobile-only">
+    <TopBar />
+  </div>
+
+  <DesktopHeader />
+
+  {payload ? (
+    <>
+      <main class="pp-main" data-testid="partner-public-page">
+        <div class="pp-container">
+          <nav class="pp-breadcrumb" aria-label="Đường dẫn">
+            <a href="/">Trang chủ</a>
+            <span aria-hidden="true">›</span>
+            <span>Nhà trọ đối tác</span>
+          </nav>
+
+          <header class="pp-header">
+            <div class="pp-avatar" aria-hidden="true">{payload.partner.initials}</div>
+            <div class="pp-head-meta">
+              <h1 class="pp-title">{payload.partner.public_name}</h1>
+              <span class="badge badge-managed pp-managed-badge">
+                <img
+                  src="/brand/logo-icon.svg"
+                  alt=""
+                  width="14"
+                  height="14"
+                  class="badge-logo"
+                />
+                <span>{payload.partner.badge_label}</span>
+              </span>
+            </div>
+          </header>
+
+          {payload.partner.intro && <p class="pp-intro">{payload.partner.intro}</p>}
+
+          <section class="pp-stats" aria-label="Thống kê phòng của đối tác">
+            <div class="pp-stat-card">
+              <strong class="pp-stat-num">{payload.stats.buildings}</strong>
+              <span class="pp-stat-label">Toà nhà</span>
+            </div>
+            <div class="pp-stat-card">
+              <strong class="pp-stat-num">{payload.stats.total_rooms}</strong>
+              <span class="pp-stat-label">Phòng</span>
+            </div>
+            <div class="pp-stat-card">
+              <strong class="pp-stat-num">{payload.stats.available_rooms}</strong>
+              <span class="pp-stat-label">Còn trống</span>
+            </div>
+          </section>
+
+          <div class="pp-chips" role="tablist" aria-label="Lọc phòng của đối tác">
+            <button
+              type="button"
+              class="pp-chip is-active"
+              role="tab"
+              aria-selected="true"
+              data-pp-filter="all"
+            >
+              Tất cả {payload.stats.total_rooms}
+            </button>
+            <button
+              type="button"
+              class="pp-chip"
+              role="tab"
+              aria-selected="false"
+              data-pp-filter="available"
+            >
+              Còn trống {payload.stats.available_rooms}
+            </button>
+            {payload.areas.map((area) => (
+              <button
+                type="button"
+                class="pp-chip"
+                role="tab"
+                aria-selected="false"
+                data-pp-filter={`area:${area.slug}`}
+              >
+                {area.name}
+              </button>
+            ))}
+          </div>
+
+          <div class="pp-notice" role="note">
+            <span class="pp-notice-ico" aria-hidden="true">
+              <Icon name="phone" size="sm" />
+            </span>
+            <p class="pp-notice-text">
+              Mọi liên hệ về phòng của đối tác này đều qua phongtrohcm.com:{' '}
+              <a
+                href={`tel:${payload.contact.hotline_e164}`}
+                style="color: inherit; font-weight: 700; text-decoration: none;"
+              >
+                {payload.contact.hotline_display}
+              </a>{' '}
+              (gọi hoặc Zalo).
+            </p>
+          </div>
+
+          <section class="pp-listings-grid" id="pp-listings-grid" aria-label="Danh sách phòng">
+            {payload.listings.length === 0 ? (
+              <div class="pp-empty">
+                <p>Hiện chưa có phòng đang hiển thị cho đối tác này.</p>
+              </div>
+            ) : (
+              payload.listings.map((item, idx) => (
+                <div class="pp-listing-wrap" data-area-slug={item.area_slug} data-available="1">
+                  <ListingCard
+                    listing={item}
+                    priority={idx === 0}
+                    sizes="(max-width: 639px) calc(100vw - 32px), (max-width: 899px) 100vw, 480px"
+                  />
+                </div>
+              ))
+            )}
+          </section>
+        </div>
+      </main>
+
+      <div class="pp-sticky-bar" role="region" aria-label="Liên hệ xem phòng">
+        <a
+          href={payload.contact.zalo_url}
+          target="_blank"
+          rel="noopener"
+          class="pp-cta-zalo"
+          data-testid="partner-cta-zalo"
+        >
+          <Icon name="message-circle" size="sm" />
+          <span>Zalo</span>
+        </a>
+        <a
+          href={`tel:${payload.contact.hotline_e164}`}
+          class="pp-cta-call"
+          aria-label={`Gọi ${payload.contact.hotline_display}`}
+          data-testid="partner-cta-call"
+        >
+          <Icon name="phone" size="sm" />
+        </a>
+        {firstListing ? (
+          <button
+            type="button"
+            class="pp-cta-book"
+            data-open-booking
+            data-testid="partner-cta-book"
+          >
+            <Icon name="calendar" size="sm" />
+            <span>Hẹn xem phòng</span>
+          </button>
+        ) : (
+          <a href={`tel:${payload.contact.hotline_e164}`} class="pp-cta-book">
+            <Icon name="calendar" size="sm" />
+            <span>Hẹn xem phòng</span>
+          </a>
+        )}
+      </div>
+
+      {firstListing && (
+        <BookingSheet
+          listingId={firstListing.id}
+          listingTitle={firstListing.title}
+          priceText={formatPriceTrieu(firstListing.price_month)}
+          wardLabel={`${firstListing.ward_name}, ${firstListing.area_name}`}
+          coverUrl={firstCoverUrl}
+          hotline={runtimeEnv?.HOTLINE}
+          turnstileSiteKey={runtimeEnv?.TURNSTILE_SITE_KEY}
+          appEnv={runtimeEnv?.APP_ENV}
+        />
+      )}
+
+      <Footer />
+
+      <script>
+        const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pp-filter]'));
+        const cards = Array.from(document.querySelectorAll<HTMLElement>('.pp-listing-wrap'));
+
+        chips.forEach((chip) => {
+          chip.addEventListener('click', () => {
+            const filter = chip.dataset.ppFilter || 'all';
+            chips.forEach((c) => {
+              const active = c === chip;
+              c.classList.toggle('is-active', active);
+              c.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+
+            cards.forEach((card) => {
+              if (filter === 'all' || filter === 'available') {
+                card.style.display = '';
+              } else if (filter.startsWith('area:')) {
+                const slug = filter.slice(5);
+                card.style.display = card.dataset.areaSlug === slug ? '' : 'none';
+              }
+            });
+          });
+        });
+      </script>
+    </>
+  ) : (
+    <>
+      <main class="container" style="padding-block: var(--sp-8);">
+        <section class="card" style="padding: var(--sp-6);">
+          <h1 class="t-title">Không tìm thấy đối tác</h1>
+          <p class="t-body" style="color: var(--ink-2);">
+            Trang đối tác không tồn tại hoặc đã ngừng hoạt động.
+          </p>
+          <p style="margin-top: var(--sp-4);">
+            <a href="/" class="btn btn-primary">Quay lại trang chủ</a>
+          </p>
+        </section>
+      </main>
+      <Footer />
+    </>
+  )}
+</BaseLayout>

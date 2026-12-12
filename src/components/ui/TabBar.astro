@@ -1,0 +1,40 @@
+---
+import Icon from '@/components/Icon.astro';
+import type { IconName } from '@/components/icon-types';
+
+interface Props {
+  active?: 'search' | 'favorites' | 'post' | 'account';
+}
+
+const { active = 'search' } = Astro.props;
+
+const tabs: { id: NonNullable<Props['active']>; label: string; href: string; icon: IconName }[] = [
+  { id: 'search', label: 'Tìm phòng', href: '/', icon: 'search' },
+  { id: 'favorites', label: 'Yêu thích', href: '/yeu-thich', icon: 'heart' },
+  { id: 'post', label: 'Đăng phòng', href: '/chu-nha/dang-tin', icon: 'plus-circle' },
+  { id: 'account', label: 'Tài khoản', href: '/tai-khoan', icon: 'user' },
+];
+---
+
+<nav class="tabbar" aria-label="Điều hướng chính">
+  {
+    tabs.map((tab) => (
+      <a
+        href={tab.href}
+        class:list={['tab', { on: tab.id === active }]}
+        aria-current={tab.id === active ? 'page' : undefined}
+      >
+        {tab.id === 'post' ? (
+          <span
+            style={`width:24px;height:24px;border-radius:7px;background:${tab.id === active ? 'var(--brand)' : 'var(--ink-3)'};color:#fff;display:grid;place-items:center`}
+          >
+            <Icon name="plus" size="sm" />
+          </span>
+        ) : (
+          <Icon name={tab.icon} />
+        )}
+        <span>{tab.label}</span>
+      </a>
+    ))
+  }
+</nav>

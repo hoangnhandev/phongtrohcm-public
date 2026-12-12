@@ -1,0 +1,17 @@
+---
+import Icon from '@/components/Icon.astro';
+import type { IconName } from '@/components/icon-types';
+
+interface Props {
+  variant?: 'owner' | 'managed' | 'on-photo' | 'warn' | 'ok' | 'danger' | 'neutral';
+  icon?: IconName;
+  class?: string;
+}
+
+const { variant = 'neutral', icon, class: className = '' } = Astro.props;
+---
+
+<span class={`badge badge-${variant} ${className}`.trim()}>
+  {icon && <Icon name={icon} size="sm" />}
+  <slot />
+</span>
